@@ -1325,6 +1325,8 @@ class Run:
             return
         if not os.path.isdir(kept) or self.version(kept) != self.s["v1_app"]:
             raise fault("%s is not there as the app v1 had (%s)" % (kept, self.s["v1_app"]))
+        if os.stat(kept).st_dev != os.stat(os.path.dirname(self.installed)).st_dev:
+            raise fault("%s is on another disk than %s, and cannot be renamed to it" % (kept, self.installed))
         try:
             r = self.ask(self.way("codesign", ["/usr/bin/codesign"]) + ["--verify", "--deep", "--strict", kept], 300, stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True)
@@ -1340,12 +1342,20 @@ class Run:
         kept = self.app_there()
         if not kept:
             return
+        # Renamed and nothing else: a copy that is cut would leave half an app there, which passes for v1's.
+        moves = [(kept, self.installed)]
         if os.path.lexists(self.installed):
             n = int(time.time())
             while os.path.lexists(self.path("app-v2-%d.app" % n)):
                 n += 1
-            shutil.move(self.installed, self.path("app-v2-%d.app" % n))
-        shutil.move(kept, self.installed)
+            moves.insert(0, (self.installed, self.path("app-v2-%d.app" % n)))
+        for at, to in moves:
+            try:
+                os.rename(at, to)
+            except OSError as e:
+                raise Stop("%s could not be renamed to %s (%s). Both apps are whole: v1's is %s, v2's %s. Type `back` "
+                           "again; is it refused again, SWITCH-STEPS.md, G, from 3 on, is the way by hand" % (
+                               at, to, e.strerror, kept, moves[0][0] if at != kept else moves[0][1] if len(moves) > 1 else "was not there"))
         os.sync()
         say("  %s is version %s again" % (self.installed, self.version(self.installed)))
 

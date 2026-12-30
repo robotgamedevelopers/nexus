@@ -5,9 +5,10 @@
    yet, a turn, the child agents, the prompts queued behind it, and the
    account whose limit it says it hit.
 
-   A choice never cuts a turn or a child agent: it waits, stored, and is
-   taken in the step that finds neither, or finds the account out, where a
-   child agent can do nothing more. The prompts that waited go on it.
+   A choice never cuts a turn: it waits, stored, and is taken in the step
+   that finds none open. Child agents that still run end with the driver, as
+   in v1 (Supervisor::retire): no turn that opens after the choice runs on
+   the account that was left. The prompts that waited go on it.
 
    An account whose limit was hit is known to be out until a turn on it
    answers (CreditsBook, the reset time ahead): an idle session put on it
@@ -25,6 +26,7 @@
 
    Fault selects a broken variant for the reversed witnesses:
      "cut"    the choice is taken at once, whatever runs
+     "kids"   the choice waits for the child agents, and turns open meanwhile
      "relabel" the session's account changes at once, its running driver not
      "forget" a restart of the server loses a choice not taken yet
      "stuck"  a choice not taken at the turn's end is never taken
@@ -50,9 +52,9 @@ VARIABLES
     left,    \* the accounts whose driver was left, asked to end, and has not gone (ReapingDriver::left_account)
     real,    \* ghost: the account the running driver really bills
     want,    \* ghost: the person's last choice
-    asked,   \* ghost: the choice standing when the open turn opened, 0 under a child agent
+    asked,   \* ghost: the choice standing when the open turn opened
     hit,     \* ghost: the accounts whose limit was really hit
-    cuts     \* ghost: a choice ended a turn or a child agent
+    cuts     \* ghost: a choice ended a turn
 
 vars == <<acct, next, turn, kids, q, out, had, book, down, own, live, left, real, want, asked, hit, cuts>>
 
@@ -63,14 +65,14 @@ Known(x, a) == IF a \in x.book THEN a ELSE 0
 
 \* The chosen account taken (apply_next_account): the limit and its hold were the old account's, and it has its own.
 Taken(x) ==
-    IF x.next # 0 /\ ((~x.turn /\ (x.kids = 0 \/ x.out # 0) /\ Fault # "stuck") \/ Fault = "cut")
+    IF x.next # 0 /\ ((~x.turn /\ Fault # "stuck" /\ (Fault = "kids" => x.kids = 0 \/ x.out # 0)) \/ Fault = "cut")
     THEN [x EXCEPT !.acct = x.next, !.next = 0, !.turn = FALSE, !.kids = 0,
                         !.out = Known(x, x.next), !.down = FALSE, !.real = x.next,
                         !.left = IF x.live THEN @ \cup {x.acct} ELSE @, !.live = FALSE]
     ELSE x
 
 Opened(x) == [x EXCEPT !.turn = TRUE, !.had = TRUE, !.live = TRUE,
-                       !.asked = IF x.kids # 0 THEN 0 ELSE IF x.next # 0 THEN x.next ELSE x.acct]
+                       !.asked = IF x.next # 0 THEN x.next ELSE x.acct]
 
 \* Whether a limit lets one of those queued go: on an account that is out, one of the person's.
 Goes(x) == x.out = 0 \/ (~x.down /\ x.q > (IF x.own THEN 1 ELSE 0))
@@ -112,7 +114,7 @@ Choose(a) ==
     /\ a # shown
     /\ Set(IF ~go THEN y ELSE IF y.out = 0 /\ ~Waits(y) THEN Opened(y) ELSE [y EXCEPT !.q = 1, !.own = TRUE])
     /\ want' = a
-    /\ cuts' = (cuts \/ (turn /\ ~y.turn) \/ (y.kids < kids /\ out = 0))
+    /\ cuts' = (cuts \/ (turn /\ ~y.turn))
     /\ UNCHANGED hit
 
 \* A turn that answered: its account is not out.
@@ -153,7 +155,7 @@ Restart ==
     /\ UNCHANGED <<want, hit, cuts>>
 
 \* The person's /compact (compact_session): with no turn open and nothing queued but what a limit refused
-\* (a session down by its own limit has that one first), the driver ends with its child agents, by the person's own word; a choice that waited for them is taken. At work it is refused and changes nothing.
+\* (a session down by its own limit has that one first), the driver ends with its child agents, by the person's own word. At work it is refused and changes nothing.
 Compact ==
     /\ ~turn \/ Fault = "compact"
     /\ q = 0 \/ (down /\ q = 1)
@@ -181,14 +183,14 @@ TypeOK ==
     /\ book \subseteq Accounts /\ down \in BOOLEAN /\ own \in BOOLEAN /\ (own => q > 0)
     /\ live \in BOOLEAN /\ left \subseteq Accounts /\ (turn \/ kids > 0 => live)
 
-\* Only the person's own stop ends their work: a choice of account never does.
+\* Only the person's own stop ends a turn: a choice of account never does.
 NothingCut == ~cuts
 
 \* What the session shows is the person's last choice, over any restart.
 ChoiceKept == want = (IF next # 0 THEN next ELSE acct)
 
-\* A turn that opens with no child agent at work opens on the account chosen by then.
-NextTurnOnChoice == turn /\ asked # 0 => real = asked
+\* A turn that opens, opens on the account chosen by then, whatever child agents were at work.
+NextTurnOnChoice == turn => real = asked
 
 \* An account is said to be out only when its own limit was hit.
 LimitIsItsAccounts == (out # 0 => out \in hit) /\ book \subseteq hit
@@ -199,8 +201,8 @@ SaysItIsOut == acct \in book => out = acct
 \* The session's account is the one its driver bills.
 BillsWhatItSays == real = acct
 
-\* With nothing running that could go on, the choice has been taken.
-TakenWhenIdle == ~turn /\ (kids = 0 \/ out # 0) => next = 0
+\* With no turn open the choice has been taken.
+TakenWhenIdle == ~turn => next = 0
 
 \* No driver runs on an account while the one that left it still ends: it may be storing the login the next would use.
 NeverTwoOnOneLogin == live => acct \notin left

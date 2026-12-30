@@ -320,7 +320,7 @@ void test_a_model_for_the_harness_to_come() {
     CHECK(r.snap().config.harness == Harness::Codex && r.snap().config.model == "gpt-9" && r.snap().config.effort == "high");
 }
 
-// Out of credits with a child agent still listed: neither can go on there, and the choice ends the wait, and says so.
+// Out of credits with a child agent still listed: the same, and the AI is told that its account was out.
 void test_a_limit_does_not_wait_for_agents() {
     Rig r;
     r.send("one");

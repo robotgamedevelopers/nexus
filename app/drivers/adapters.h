@@ -583,6 +583,7 @@ private:
     std::optional<proto::Error> grok_completion_refusal_;    // a limit prompt_complete told, for the prompt's answer
     mutable bool grok_stop_said_ = false;                    // the open turn was told to stop (encode_stop)
     bool host_spent_ = false;
+    std::string agy_cut_;       // Antigravity's prompt ended before completion, by its stopReason; the turn's steers still run
     AgyReply agy_reply_;
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
@@ -802,6 +803,7 @@ struct HarnessAdapter::TurnContextSnapshot {
     bool codex_joining = false;
     CodexAgents codex_agents;
     std::vector<std::pair<std::string, std::string>> muse_results;
+    std::map<std::uint64_t, UntakenSteer> steer_texts;
 };
 
 // Per-harness outbound stdin line cap: Mock/nexus-protocol strictly honors docs/driver-protocol.md (1 MiB);

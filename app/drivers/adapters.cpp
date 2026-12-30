@@ -1773,6 +1773,7 @@ HarnessAdapter::TurnContextSnapshot HarnessAdapter::snapshot_turn_context() cons
         claude_quelled_ends_turn_, claude_own_result_held_, claude_own_results_held_, claude_own_ends_,
         claude_prompt_waits_, claude_hand_over_ms_, refused_untaken_,
         own_turn_id_, own_turn_ids_, codex_turn_id_, codex_joining_, codex_agents_, muse_results_,
+        steer_texts_,
     };
 }
 
@@ -1831,6 +1832,11 @@ void HarnessAdapter::undo_turn_end(const TurnContextSnapshot& snap) {
     has_pending_steers_ = snap.has_pending_steers;
     claude_untaken_steers_ = snap.claude_untaken_steers;
     refused_untaken_ = snap.refused_untaken;
+    claude_steers_ = snap.claude_steers;
+    claude_awaiting_steer_ack_ = snap.claude_awaiting_steer_ack;
+    claude_boundary_result_ms_ = snap.claude_boundary_result_ms;
+    steer_texts_ = snap.steer_texts;
+    codex_joining_ = snap.codex_joining;
     claude_own_turn_quelled_ = snap.claude_own_turn_quelled;
     claude_quelled_ends_turn_ = snap.claude_quelled_ends_turn;
     claude_own_ends_ = snap.claude_own_ends;
@@ -1844,6 +1850,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     p0_req_id_ = p0_req_id;
     grok_stop_said_ = false;
     agy_reply_.turn_opened();
+    agy_cut_.clear();
     grok_refusal_.reset();
     grok_completion_refusal_.reset();
     if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
@@ -2020,6 +2027,8 @@ std::vector<HarnessAdapter::UntakenSteer> HarnessAdapter::take_untaken_steers() 
     claude_untaken_steers_.clear();
     for (auto& r : refused_untaken_) out.push_back(std::move(r));
     refused_untaken_.clear();
+    // In the order they were sent, whichever was refused first (v1's queue keeps it, supervisor.cpp:1684-1730).
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.steer_id < b.steer_id; });
     return out;
 }
 
@@ -2033,6 +2042,20 @@ void HarnessAdapter::withdraw_untaken_steers() {
     claude_steers_.clear();
     claude_awaiting_steer_ack_ = false;
     claude_boundary_result_ms_ = 0;
+    if (harness_ == Harness::Antigravity) {
+        // The process ends with what it was given and has not begun: those messages go back to the queue. The first of
+        // them runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
+        std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
+        if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
+        for (const std::uint64_t id : unread) give_back_refused(id);
+        steer_texts_.clear();
+        if (!unread.empty()) host_spent_ = true;
+        return;
+    }
+    // Codex, Muse, Grok: what was not answered. Its call stays known (steer_calls_), so an answer that comes late is that
+    // steer's and no stranger's.
+    while (!steer_texts_.empty()) give_back_refused(steer_texts_.begin()->first);
+    codex_joining_ = false;
 }
 
 bool HarnessAdapter::can_dispatch_queued_steer(std::uint64_t now_ms, std::uint64_t open_turn) {
@@ -2527,9 +2550,10 @@ std::string HarnessAdapter::encode_turn_start(std::uint64_t req_id, std::uint64_
 
 std::string HarnessAdapter::encode_steer(std::uint64_t req_id, std::uint64_t turn, std::uint64_t steer_id,
                                          std::string_view vendor_sid, std::string_view text) {
-    if (harness_ != Harness::Antigravity) steer_calls_[req_id] = steer_id;  // Antigravity's steer ids are strings
+    // Antigravity's steer ids are strings, and the stand-in answers none.
+    if (harness_ != Harness::Antigravity && harness_ != Harness::Mock) steer_calls_[req_id] = steer_id;
     // Claude's own list (claude_steers_) keeps what it has not taken.
-    if (harness_ != Harness::Claude) steer_texts_[steer_id] = UntakenSteer{std::string(text), true, steer_id};
+    if (harness_ != Harness::Claude && harness_ != Harness::Mock) steer_texts_[steer_id] = UntakenSteer{std::string(text), true, steer_id};
     switch (harness_) {
         case Harness::Codex:
         case Harness::Muse: {
@@ -2813,6 +2837,15 @@ bool HarnessAdapter::muse_stuck_answer(const JsonValue& doc) {
 
 std::optional<std::uint64_t> utc_seconds(std::string_view s) { return parse_iso8601_utc_seconds(s); }
 
+// An ACP prompt that ended with another stopReason than its end (v1 backends.py:2738-2739).
+static proto::Error ended_early(std::uint64_t turn, std::string_view stop_reason) {
+    proto::Error cut;
+    cut.turn = turn;
+    cut.code = proto::ErrorCode::Harness;
+    cut.cause = "The ACP harness ended the turn before completion (" + std::string(stop_reason.substr(0, 64)) + ").";
+    return cut;
+}
+
 bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_turn,
                                    std::vector<proto::DriverMessage>& events_out) {
     if (active_turn == 0) return false;
@@ -2828,11 +2861,7 @@ bool HarnessAdapter::take_agy_said(AgyReply::Said said, std::uint64_t active_tur
     }
     clear_antigravity_turn_children(&events_out);
     active_mcp_calls_.clear();
-    // The process ends with what it was given and has not begun: those messages go back to the queue. The first of
-    // them runs once the prompt before it is answered (v1 driver.py running(), 1065-1076): the AI has that one.
-    std::vector<std::uint64_t> unread(in_flight_steers_.begin(), in_flight_steers_.end());
-    if (!ahead_ && !unread.empty()) unread.erase(unread.begin());
-    for (const std::uint64_t id : unread) give_back_refused(id);
+    withdraw_untaken_steers();
     host_spent_ = true;
     events_out.push_back(std::move(*said.error));
     return true;
@@ -3482,13 +3511,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (state == "completed") {
                             claude_steers_.erase(it);
                         }
-                        const bool any_untaken = std::any_of(
-                            claude_steers_.begin(), claude_steers_.end(),
-                            [](const ClaudeSteer& s) { return !s.taken; });
-                        if (!any_untaken) {
-                            claude_awaiting_steer_ack_ = false;
-                            claude_boundary_result_ms_ = 0;
-                        }
+                        // Claude runs on in this turn, with this steer: one written after it is taken in by this run or
+                        // has its own after it, so its wait begins at this run's result (the next boundary), not before.
+                        claude_awaiting_steer_ack_ = false;
+                        claude_boundary_result_ms_ = 0;
                     }
                     break;
                 }
@@ -3514,6 +3540,8 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     cs.taken = true;
                     in_flight_steers_.erase(cs.steer_id);
                     delivered_steers_.push_back(cs.steer_id);
+                    claude_awaiting_steer_ack_ = false;     // the awaited run was this steer's: this is its boundary
+                    claude_boundary_result_ms_ = 0;
                 }
             }
             // Erase steers already taken/started (completed by this result); keep any pushed-but-not-yet-taken
@@ -3753,6 +3781,10 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     clear_antigravity_turn_children(&events_out);
                     turn_active_ = false;
                     active_mcp_calls_.clear();
+                    if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty()) {
+                        events_out.push_back(ended_early(active_turn, cut));
+                        return Status::ok();
+                    }
                     proto::Done dn;
                     dn.turn = active_turn;
                     dn.outcome = proto::Outcome::Ok;
@@ -4043,6 +4075,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
                     agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
+                    // v1 waits for the messages it was given meanwhile, and then fails the turn for it (backends.py:2718,
+                    // 2738: steered_end before the prompt's own stopReason).
+                    if (*stop_reason != "end_turn" && *stop_reason != "cancelled") agy_cut_ = *stop_reason;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
                         prompt_generating_ = true;
@@ -4071,6 +4106,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
+            if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty() && *stop_reason != "cancelled") stop_reason = cut;
             if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
                 // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
                 // backends.py:2738-2739).
@@ -4082,11 +4118,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     mu.cost_usd = result_cost;
                     events_out.push_back(std::move(mu));
                 }
-                proto::Error cut;
-                cut.turn = active_turn;
-                cut.code = proto::ErrorCode::Harness;
-                cut.cause = "The ACP harness ended the turn before completion (" + stop_reason->substr(0, 64) + ").";
-                events_out.push_back(std::move(cut));
+                events_out.push_back(ended_early(active_turn, *stop_reason));
                 return Status::ok();
             }
             proto::Done dn;
