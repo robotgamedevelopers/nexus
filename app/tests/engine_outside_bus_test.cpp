@@ -160,6 +160,112 @@ if args and args[0] == "send":
 sys.exit(2)
 )PY";
 
+const char* const kFakeNovaSprintPy = R"PY(#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+db_path = root / "sprint-db.json"
+args = sys.argv[1:]
+
+with open(root / "sprint-calls.log", "a", encoding="utf-8") as f:
+    f.write(f"ARGS={'|'.join(args)}|AS_ENV={os.environ.get('NOVA_SPRINT_AS','')}|OWNER={os.environ.get('NOVA_SPRINT_BUS_OWNER','')}\n")
+
+# nova-sprint show takes NO --json flag! Fail hard if --json is ever passed.
+if "--json" in args:
+    sys.stderr.write("unknown flag: --json\n")
+    sys.exit(99)
+
+def load_db():
+    if not db_path.exists():
+        return {"rows": {}, "cards": {}}
+    return json.loads(db_path.read_text(encoding="utf-8"))
+
+def save_db(db):
+    tmp = db_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(db, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(db_path)
+
+as_ai = ""
+for i, tok in enumerate(args):
+    if tok == "--as" and i + 1 < len(args):
+        as_ai = args[i + 1]
+
+if args and args[0] == "show":
+    target = args[1] if len(args) > 1 and not args[1].startswith("-") else ""
+    db = load_db()
+    if target in db.get("rows", {}):
+        row = db["rows"][target]
+        sys.stdout.write(f"sprint: epoch 1 row {target}\n")
+        sys.stdout.write(json.dumps(row, indent=2) + "\n")
+        sys.stdout.write("next: nova-sprint next\n")
+        sys.exit(0)
+    if target in db.get("cards", {}):
+        card = db["cards"][target]
+        sys.stdout.write(f"sprint: epoch 1 card {target}\n")
+        sys.stdout.write(json.dumps(card, indent=2) + "\n")
+        sys.stdout.write("next: nova-sprint land\n")
+        sys.exit(0)
+    sys.stderr.write(f"not found: {target}\n")
+    sys.exit(1)
+
+if args and args[0] == "hook":
+    role = ""
+    for i, tok in enumerate(args):
+        if tok == "--role" and i + 1 < len(args):
+            role = args[i + 1]
+    db = load_db()
+    row = db.setdefault("rows", {}).setdefault(as_ai, {"name": as_ai, "role": "", "session": "", "hand": []})
+    row["role"] = role
+    row["session"] = "rehooked-session"
+    save_db(db)
+    sys.stdout.write(f"hooked {as_ai} as {role}\n")
+    sys.exit(0)
+
+if args and args[0] == "wake":
+    raw = sys.stdin.read().rstrip("\r\n")
+    parts = raw.split("\t", 4)
+    if len(parts) != 5:
+        sys.exit(2)
+    msg_id, sender, rep, subj, esc_body = parts
+    body = esc_body.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r").replace("\\\\", "\\")
+    db = load_db()
+    out_lines = []
+    for line in body.split("\n"):
+        if line.startswith("DEAL "):
+            tok = line[5:].strip().split()[0]
+            card_id = tok.split("@")[0]
+            card = db.setdefault("cards", {}).setdefault(card_id, {"id": card_id, "state": "open", "of": "", "brief": f"Brief for {card_id}"})
+            card["state"] = "assigned"
+            card["of"] = as_ai
+            row = db.setdefault("rows", {}).setdefault(as_ai, {"name": as_ai, "role": "worker", "session": "s1", "hand": []})
+            if card_id not in row.setdefault("hand", []):
+                row["hand"].append(card_id)
+            out_lines.append(f"TAKEN {card_id} — {card.get('brief', 'work brief')}")
+        else:
+            out_lines.append(line)
+    save_db(db)
+    new_esc = "\n".join(out_lines).replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n")
+    sys.stdout.write(f"{msg_id}\tsprint\t{rep}\t{subj}\t{new_esc}\n")
+    sys.exit(0)
+
+if args and args[0] == "release":
+    card_id = args[1] if len(args) > 1 else ""
+    db = load_db()
+    if card_id in db.get("cards", {}):
+        db["cards"][card_id]["state"] = "open"
+        db["cards"][card_id]["of"] = ""
+    if as_ai in db.get("rows", {}):
+        hand = db["rows"][as_ai].get("hand", [])
+        if card_id in hand:
+            hand.remove(card_id)
+    save_db(db)
+    sys.stdout.write(f"released {card_id}\n")
+    sys.exit(0)
+
+sys.exit(2)
+)PY";
+
 struct BridgeRig {
     fs::path root;
     drivers::MockProcessHost host;
@@ -168,6 +274,7 @@ struct BridgeRig {
         (void)cp::remove_tree(root.string());
         fs::create_directories(root / "bin");
         write_file(root / "bin" / "fake-nova-bus", kFakeNovaBusPy, /*executable=*/true);
+        write_file(root / "bin" / "fake-nova-sprint", kFakeNovaSprintPy, /*executable=*/true);
         init_state_config(root / "state");
     }
 
@@ -196,6 +303,7 @@ struct BridgeRig {
         if (with_test_helpers) {
             engine::OutsideBusTestHelpers h;
             h.nova_bus_bin = (root / "bin" / "fake-nova-bus").string();
+            h.nova_sprint_bin = (root / "bin" / "fake-nova-sprint").string();
             h.bus_deliver_bin = NEXUS_TEST_BUS_DELIVER_BIN;
             h.redis_addr = "127.0.0.1:16379";
             h.outside_peers = {"stella", "emma-code"};
@@ -376,7 +484,8 @@ void test_copied_state_and_import_hold_gate() {
         write_file(rig.root / "state" / engine::kImportGoFile, "go\n");
         CHECK(rig.wait_until(held_eng, [&] {
             return !held_eng.import_held() && held_eng.outside_bus_live_allowed() &&
-                   held_eng.outside_bus_runtime()->active_hook_count() == 2;
+                   held_eng.outside_bus_runtime()->active_hook_count() == 2 &&
+                   count_lines(rig.root / "hook-starts.log") >= 2;
         }));
         const std::string hooks_log = read_file(rig.root / "hook-starts.log");
         CHECK(has(hooks_log, "hook --as emma --exec") && !has(hooks_log, "--nexus-server"));
@@ -515,6 +624,184 @@ void test_outbound_at_most_once_and_crash_recovery() {
     }
 }
 
+void test_sprint_rehook_conditional_on_hook_ok() {
+    std::printf("-- test_sprint_rehook_conditional_on_hook_ok\n");
+    BridgeRig rig("rehook");
+    // emma was hooked in as worker (has non-empty session); rowan was unhooked (empty session).
+    write_file(rig.root / "sprint-db.json", R"JSON({
+        "rows": {
+            "emma": {"name": "emma", "role": "worker", "session": "prev-bus-hook-1", "hand": []},
+            "rowan": {"name": "rowan", "role": "coordinator", "session": "", "hand": []}
+        },
+        "cards": {}
+    })JSON");
+
+    std::uint64_t emma_sid = 0, rowan_sid = 0;
+    engine::UnifiedServerEngine eng(rig.make_config(rig.root / "state", /*with_test_helpers=*/true));
+    CHECK(eng.open().ok());
+    rig.setup_sessions(eng, emma_sid, rowan_sid);
+
+    CHECK(rig.wait_until(eng, [&] {
+        const std::string log = read_file(rig.root / "sprint-calls.log");
+        return has(log, "ARGS=show|emma|--as|emma|") && has(log, "ARGS=show|rowan|--as|rowan|") &&
+               has(log, "ARGS=hook|--role|worker|--as|emma|");
+    }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    (void)eng.check_async_deadlines();
+    (void)eng.drain_async_completions();
+    const std::string sprint_log = read_file(rig.root / "sprint-calls.log");
+    CHECK(!has(sprint_log, "--json"));
+    CHECK(!has(sprint_log, "ARGS=hook|--role|coordinator|--as|rowan|"));
+    eng.close();
+}
+
+void test_sprint_nudge_deal_and_crash_recovery() {
+    std::printf("-- test_sprint_nudge_deal_and_crash_recovery\n");
+    BridgeRig rig("sprint");
+    write_file(rig.root / "sprint-db.json", R"JSON({
+        "rows": {
+            "emma": {"name": "emma", "role": "", "session": "", "hand": []},
+            "rowan": {"name": "rowan", "role": "", "session": "", "hand": []}
+        },
+        "cards": {
+            "c-01": {"id": "c-01", "state": "open", "of": "", "brief": "Implement card 01"},
+            "c-02": {"id": "c-02", "state": "open", "of": "", "brief": "Recover card 02 after crash"},
+            "c-03": {"id": "c-03", "state": "open", "of": "", "brief": "Release card 03 when stopped"}
+        }
+    })JSON");
+
+    std::uint64_t emma_sid = 0, rowan_sid = 0;
+    {
+        engine::UnifiedServerEngine eng(rig.make_config(rig.root / "state", /*with_test_helpers=*/true));
+        CHECK(eng.open().ok());
+        rig.setup_sessions(eng, emma_sid, rowan_sid);
+        CHECK(rig.wait_until(eng, [&] { return eng.outside_bus_runtime()->has_active_hook("emma"); }));
+
+        // 1. NUDGE: counted, acked ('K' -> exit 0), zero turns opened!
+        rig.queue_frame("emma", "01-nudge", "1796000070000-0", "sprint", "", "NUDGE", "NUDGE 3 cards waiting");
+        CHECK(rig.wait_until(eng, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "01-nudge:0\n");
+        }));
+        CHECK(eng.outside_bus_runtime()->sprint_nag_count("emma") == 1);
+        CHECK(eng.bus().snapshot().messages.empty());
+
+        // 2. DEAL while emma is stopped: NOT claimed via wake (exit 1, left on stream & shown in pending)!
+        CHECK(eng.bus().stop_by_person("emma").ok);
+        const std::string deal_c01 = "DEAL c-01@1 stream=main — nova-sprint take c-01@1 --as emma --epoch 1";
+        rig.queue_frame("emma", "02-deal-stopped", "1796000070001-0", "sprint", "", "DEAL", deal_c01);
+        CHECK(rig.wait_until(eng, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "02-deal-stopped:1\n");
+        }));
+        CHECK(!has(read_file(rig.root / "sprint-calls.log"), "ARGS=wake|--as|emma|"));
+        const std::string pend = rig.call_sync(eng, emma_sid, "nexus_bus_status", {{"action", "pending"}});
+        CHECK(has(pend, "Waiting 1") && has(pend, "1796000070001-0"));
+
+        // 3. Unstop emma -> DEAL c-01 runs durable SprintClaimIntent -> nova-sprint wake -> TAKEN brief turn + 'K'!
+        CHECK(eng.bus().prompted_by_person("emma").ok);
+        rig.queue_frame("emma", "03-deal-claim", "1796000070001-0", "sprint", "", "DEAL", deal_c01);
+        CHECK(rig.wait_until(eng, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "03-deal-claim:0\n");
+        }));
+        const auto snap1 = eng.bus().snapshot();
+        CHECK(snap1.messages.size() == 1);
+        if (!snap1.messages.empty()) {
+            CHECK(has(snap1.messages.back().body, "TAKEN c-01 — Implement card 01"));
+        }
+        std::vector<bus::SprintClaimIntent> claims_left;
+        CHECK(eng.outside_bridge()->pending_sprint_claims(claims_left).ok && claims_left.empty());
+        eng.close();
+    }
+
+    // 4. Crash right after nova-sprint wake claims c-02 (before commit_sprint_claim or 'K'):
+    //    restarting awake recovers the TAKEN brief turn and deduplicates the replayed Redis DEAL stream entry!
+    const std::string deal_c02 = "DEAL c-02@1 stream=main — nova-sprint take c-02@1 --as emma --epoch 1";
+    {
+        auto crash_cfg = rig.make_config(rig.root / "state", /*with_test_helpers=*/true);
+        crash_cfg.outside_bus_test_helpers->simulate_crash_after_sprint_wake = true;
+        engine::UnifiedServerEngine eng_crash(crash_cfg);
+        CHECK(eng_crash.open().ok());
+        rig.setup_sessions(eng_crash, emma_sid, rowan_sid);
+        CHECK(rig.wait_until(eng_crash, [&] { return eng_crash.outside_bus_runtime()->has_active_hook("emma"); }));
+
+        rig.queue_frame("emma", "04-deal-crash", "1796000080000-0", "sprint", "", "DEAL", deal_c02);
+        CHECK(rig.wait_until(eng_crash, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "04-deal-crash:1\n");
+        }));
+        // Card c-02 was claimed in external sprint-db.json, while BusEngine did NOT yet commit the turn!
+        CHECK(has(read_file(rig.root / "sprint-db.json"), "\"of\": \"emma\"") && eng_crash.bus().snapshot().messages.size() == 1);
+        eng_crash.close();
+    }
+    {
+        engine::UnifiedServerEngine eng_rec(rig.make_config(rig.root / "state", /*with_test_helpers=*/true));
+        CHECK(eng_rec.open().ok());
+        rig.setup_sessions(eng_rec, emma_sid, rowan_sid);
+        // Startup recovery probes `nova-sprint show emma` + `nova-sprint show c-02`, delivers recovered brief turn, and clears intent!
+        CHECK(rig.wait_until(eng_rec, [&] {
+            std::vector<bus::SprintClaimIntent> rem;
+            return eng_rec.outside_bridge()->pending_sprint_claims(rem).ok && rem.empty() &&
+                   eng_rec.bus().snapshot().messages.size() == 2 &&
+                   eng_rec.outside_bus_runtime()->has_active_hook("emma");
+        }));
+        const auto snap2 = eng_rec.bus().snapshot();
+        CHECK(!snap2.messages.empty());
+        if (!snap2.messages.empty()) {
+            CHECK(has(snap2.messages.back().body, "TAKEN c-02") && has(snap2.messages.back().body, "Recover card 02 after crash"));
+        }
+
+        // Now Redis replays unacked DEAL 1796000080000-0: deduplicated (exit 0, still 2 messages total, no second wake)!
+        const std::size_t wakes_before = [&] {
+            std::size_t n = 0;
+            const std::string log = read_file(rig.root / "sprint-calls.log");
+            std::size_t pos = 0;
+            while ((pos = log.find("ARGS=wake|", pos)) != std::string::npos) { ++n; ++pos; }
+            return n;
+        }();
+        rig.queue_frame("emma", "05-deal-replay", "1796000080000-0", "sprint", "", "DEAL", deal_c02);
+        CHECK(rig.wait_until(eng_rec, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "05-deal-replay:0\n");
+        }));
+        const std::size_t wakes_after = [&] {
+            std::size_t n = 0;
+            const std::string log = read_file(rig.root / "sprint-calls.log");
+            std::size_t pos = 0;
+            while ((pos = log.find("ARGS=wake|", pos)) != std::string::npos) { ++n; ++pos; }
+            return n;
+        }();
+        CHECK(wakes_after == wakes_before);
+        CHECK(eng_rec.bus().snapshot().messages.size() == 2);
+        eng_rec.close();
+    }
+
+    // 5. Crash right after nova-sprint wake claims c-03, and emma is stopped before restart -> startup recovery runs `nova-sprint release c-03 --as emma`!
+    const std::string deal_c03 = "DEAL c-03@1 stream=main — nova-sprint take c-03@1 --as emma --epoch 1";
+    {
+        auto crash_cfg = rig.make_config(rig.root / "state", /*with_test_helpers=*/true);
+        crash_cfg.outside_bus_test_helpers->simulate_crash_after_sprint_wake = true;
+        engine::UnifiedServerEngine eng_crash2(crash_cfg);
+        CHECK(eng_crash2.open().ok());
+        rig.setup_sessions(eng_crash2, emma_sid, rowan_sid);
+        CHECK(rig.wait_until(eng_crash2, [&] { return eng_crash2.outside_bus_runtime()->has_active_hook("emma"); }));
+        rig.queue_frame("emma", "06-deal-crash-rel", "1796000090000-0", "sprint", "", "DEAL", deal_c03);
+        CHECK(rig.wait_until(eng_crash2, [&] {
+            return has(read_file(rig.root / "deliveries-emma.log"), "06-deal-crash-rel:1\n");
+        }));
+        CHECK(eng_crash2.bus().stop_by_person("emma").ok);
+        eng_crash2.close();
+    }
+    {
+        engine::UnifiedServerEngine eng_rel(rig.make_config(rig.root / "state", /*with_test_helpers=*/true));
+        CHECK(eng_rel.open().ok());
+        rig.setup_sessions(eng_rel, emma_sid, rowan_sid);
+        CHECK(rig.wait_until(eng_rel, [&] {
+            std::vector<bus::SprintClaimIntent> rem;
+            return eng_rel.outside_bridge()->pending_sprint_claims(rem).ok && rem.empty() &&
+                   has(read_file(rig.root / "sprint-calls.log"), "ARGS=release|c-03|--as|emma|");
+        }));
+        CHECK(eng_rel.bus().snapshot().messages.size() == 2);  // no turn opened for released card!
+        eng_rel.close();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -522,6 +809,7 @@ int main() {
     test_copied_state_and_import_hold_gate();
     test_inbound_hook_antispoof_stream_hold_and_turn_open();
     test_outbound_at_most_once_and_crash_recovery();
-    std::printf("engine_outside_bus_test: all Commit 3 checks passed\n");
-    return 0;
+    test_sprint_rehook_conditional_on_hook_ok();
+    test_sprint_nudge_deal_and_crash_recovery();
+    return check::finish("engine_outside_bus_test");
 }

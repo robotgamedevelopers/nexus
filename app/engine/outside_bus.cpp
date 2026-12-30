@@ -176,6 +176,312 @@ bool only_allowed_send_keys(const broker::JsonValue& args) {
     return true;
 }
 
+constexpr std::uint64_t kSprintWakeSeconds = 6;
+constexpr std::uint64_t kSprintShowSeconds = 10;
+constexpr std::uint64_t kSprintHookSeconds = 90;
+
+unsigned bit_width_u64(std::uint64_t x) {
+    unsigned w = 0;
+    while (x != 0) {
+        ++w;
+        x >>= 1;
+    }
+    return w;
+}
+
+std::string escape_tsv_field(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    for (char c : in) {
+        switch (c) {
+            case '\t': out += "\\t"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\\': out += "\\\\"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+std::vector<std::string_view> split_lines_sv(std::string_view text) {
+    std::vector<std::string_view> lines;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        std::string_view line = (nl == std::string_view::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        lines.push_back(line);
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    return lines;
+}
+
+bool is_nag_line(std::string_view line) {
+    return line.rfind("NUDGE ", 0) == 0 || line.rfind("MERGING ", 0) == 0;
+}
+
+std::string first_nonempty_line(std::string_view text, std::size_t cap = 200) {
+    for (std::string_view l : split_lines_sv(text)) {
+        const auto a = l.find_first_not_of(" \t\r");
+        if (a == std::string_view::npos) continue;
+        const auto b = l.find_last_not_of(" \t\r");
+        std::string s(l.substr(a, b - a + 1));
+        if (s.size() > cap) s.resize(cap);
+        return s;
+    }
+    return {};
+}
+
+bool valid_card_ref_token(std::string_view s) {
+    if (s.empty() || s.size() > 128) return false;
+    for (char c : s) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '.' || c == '_' || c == '-' || c == '@';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+std::string_view card_name_of_ref(std::string_view ref) {
+    const auto at = ref.find('@');
+    return at == std::string_view::npos ? ref : ref.substr(0, at);
+}
+
+std::string sprint_take_ref_from_line(std::string_view line, std::string_view ai) {
+    constexpr std::string_view kTake = "nova-sprint take ";
+    const auto at = line.find(kTake);
+    if (at == std::string_view::npos) return {};
+    std::string_view rest = line.substr(at + kTake.size());
+    std::vector<std::string_view> words;
+    constexpr std::string_view kSpace = " \t\r\n\v\f";
+    while (words.size() < 5) {
+        const auto s = rest.find_first_not_of(kSpace);
+        if (s == std::string_view::npos) break;
+        rest.remove_prefix(s);
+        const auto e = rest.find_first_of(kSpace);
+        words.push_back(rest.substr(0, e));
+        rest = (e == std::string_view::npos) ? std::string_view{} : rest.substr(e);
+    }
+    if (words.size() < 5) return {};
+    std::string_view as_val, epoch_val;
+    for (std::size_t flag : {std::size_t{1}, std::size_t{3}}) {
+        if (words[flag] == "--as") as_val = words[flag + 1];
+        if (words[flag] == "--epoch") epoch_val = words[flag + 1];
+    }
+    if (bus::ascii_lower(as_val) != bus::ascii_lower(ai) || epoch_val.empty() || !valid_card_ref_token(words[0])) {
+        return {};
+    }
+    return std::string(words[0]);
+}
+
+std::vector<std::string> extract_deal_cards(std::string_view body, std::string_view ai) {
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    for (std::string_view line : split_lines_sv(body)) {
+        const std::string ref = sprint_take_ref_from_line(line, ai);
+        if (!ref.empty()) {
+            const std::string card(card_name_of_ref(ref));
+            if (!card.empty() && seen.insert(card).second) out.push_back(card);
+            continue;
+        }
+        if (line.rfind("DEAL ", 0) == 0) {
+            std::string_view rest = line.substr(5);
+            const auto s = rest.find_first_not_of(" \t");
+            if (s == std::string_view::npos) continue;
+            rest.remove_prefix(s);
+            const auto e = rest.find_first_of(" \t\r\n");
+            const std::string_view tok = rest.substr(0, e);
+            if (valid_card_ref_token(tok)) {
+                const std::string card(card_name_of_ref(tok));
+                if (!card.empty() && seen.insert(card).second) out.push_back(card);
+            }
+        }
+    }
+    return out;
+}
+
+enum class SprintMailKind { Quiet, Turn, Take };
+
+struct SprintSortedMail {
+    SprintMailKind kind = SprintMailKind::Turn;
+    std::uint64_t nags = 0;
+    std::string body;
+};
+
+SprintSortedMail sort_sprint_mail(std::string_view subject, std::string_view body) {
+    SprintSortedMail out;
+    if (subject == "NUDGE") {
+        out.kind = SprintMailKind::Quiet;
+        for (std::string_view line : split_lines_sv(body)) {
+            if (is_nag_line(line)) ++out.nags;
+        }
+        out.nags = std::max<std::uint64_t>(out.nags, 1);
+        return out;
+    }
+    if (subject != "SPRINT") {
+        out.kind = (subject == "DEAL") ? SprintMailKind::Take : SprintMailKind::Turn;
+        out.body = std::string(body);
+        return out;
+    }
+    bool deal = false, kept = false, said = false;
+    for (std::string_view line : split_lines_sv(body)) {
+        if (is_nag_line(line)) {
+            ++out.nags;
+            continue;
+        }
+        if (kept) out.body.push_back('\n');
+        out.body.append(line.data(), line.size());
+        kept = true;
+        said = said || !blank_utf8(line);
+        deal = deal || (line.rfind("DEAL ", 0) == 0);
+    }
+    if (!said) {
+        out.body.clear();
+        out.kind = SprintMailKind::Quiet;
+    } else {
+        out.kind = deal ? SprintMailKind::Take : SprintMailKind::Turn;
+    }
+    return out;
+}
+
+struct SprintShownDeal {
+    std::string text;
+    std::string notes;
+};
+
+SprintShownDeal evaluate_sprint_wake(std::string_view ai,
+                                     std::string_view msg_id,
+                                     std::string_view deal_body,
+                                     const bus::NovaBusSendEnd& wake,
+                                     std::uint64_t seconds) {
+    auto not_taken = [&](const std::string& why) {
+        return SprintShownDeal{std::string(deal_body),
+                               "nexus could not take this deal for you (" + why +
+                                   "); take it with nexus_sprint, as it says."};
+    };
+    if (!wake.launched && !wake.timed_out && !wake.signaled) {
+        return not_taken("the sprint helper, nexus-sprint, could not be started");
+    }
+    if (wake.timed_out) {
+        return not_taken("the take did not finish within " + std::to_string(seconds) +
+                         " s, so it may have been taken; nexus_sprint next shows your hand");
+    }
+    if (wake.signaled) {
+        return not_taken("the sprint helper was ended by signal " + std::to_string(wake.exit_code));
+    }
+    if (wake.exit_code != 0) {
+        const std::string said = first_nonempty_line(wake.out.empty() ? wake.err : wake.out, 200);
+        return not_taken("the sprint helper exited " + std::to_string(wake.exit_code) +
+                         (said.empty() ? "" : ": " + said));
+    }
+
+    const std::string head = escape_tsv_field(msg_id) + "\tsprint\t";
+    std::optional<std::string> shown;
+    for (std::string_view line : split_lines_sv(wake.out)) {
+        if (line.rfind(head, 0) != 0) continue;
+        ParsedBusFrame parsed;
+        if (parse_bus_tsv_line(line, parsed)) {
+            shown = std::move(parsed.body);
+            break;
+        }
+    }
+    if (!shown.has_value()) {
+        return not_taken("the sprint helper's answer did not read as the message");
+    }
+
+    const std::vector<std::string_view> out_lines = split_lines_sv(*shown);
+    std::string text = *shown;
+    std::string notes;
+    auto add_note = [&](const std::string& words) {
+        if (!notes.empty()) notes += "\n\n";
+        notes += words;
+    };
+    for (std::string_view line : split_lines_sv(deal_body)) {
+        const std::string ref = sprint_take_ref_from_line(line, ai);
+        if (ref.empty()) continue;
+        const std::string receipt = "TAKEN " + std::string(card_name_of_ref(ref)) + " ";
+        bool has_receipt = false;
+        for (std::string_view l : out_lines) {
+            if (l.rfind(receipt, 0) == 0) {
+                has_receipt = true;
+                break;
+            }
+        }
+        if (has_receipt) continue;
+        if (std::find(out_lines.begin(), out_lines.end(), line) != out_lines.end()) {
+            add_note("nexus could not take " + ref +
+                     " for you: nova-sprint's wake had no time left for its take, so its line is as the sprint wrote "
+                     "it. Take it as it says.");
+        } else {
+            text += "\n" + std::string(line);
+            add_note("nexus could not take " + ref +
+                     " for you: nova-sprint's answer is in its place, and the deal as the sprint wrote it is at the "
+                     "end of the sprint's text. Take it as it says.");
+        }
+    }
+    return SprintShownDeal{std::move(text), std::move(notes)};
+}
+
+bool extract_sprint_show_json(std::string_view output, broker::JsonValue& out) {
+    const auto lines = split_lines_sv(output);
+    int start_line = -1;
+    int end_line = -1;
+    for (int i = 0; i < static_cast<int>(lines.size()); ++i) {
+        if (lines[static_cast<std::size_t>(i)] == "{") {
+            start_line = i;
+            break;
+        }
+    }
+    for (int i = static_cast<int>(lines.size()) - 1; i >= 0; --i) {
+        if (lines[static_cast<std::size_t>(i)].rfind("next: ", 0) == 0) continue;
+        if (lines[static_cast<std::size_t>(i)] == "}") {
+            end_line = i;
+            break;
+        }
+    }
+    std::string slice;
+    if (start_line >= 0 && end_line >= start_line) {
+        for (int i = start_line; i <= end_line; ++i) {
+            if (i > start_line) slice.push_back('\n');
+            slice.append(lines[static_cast<std::size_t>(i)].data(), lines[static_cast<std::size_t>(i)].size());
+        }
+    } else {
+        const auto lbrace = output.find('{');
+        const auto rbrace = output.rfind('}');
+        if (lbrace == std::string_view::npos || rbrace == std::string_view::npos || rbrace < lbrace) return false;
+        slice.assign(output.data() + lbrace, rbrace - lbrace + 1);
+    }
+    std::string why;
+    return broker::parse_json(slice, out, why) && out.is_object();
+}
+
+std::set<std::string> cards_in_ai_row_json(const broker::JsonValue& doc) {
+    std::set<std::string> held;
+    for (const char* field : {"hand", "cards"}) {
+        const broker::JsonValue* h = doc.find(field);
+        if (h == nullptr) continue;
+        if (h->is_array()) {
+            for (const auto& el : h->array_val) {
+                if (el.is_string() && !el.string_val.empty()) {
+                    held.insert(std::string(card_name_of_ref(el.string_val)));
+                } else if (el.is_object()) {
+                    std::string id;
+                    if (el.get_string("id", id) || el.get_string("card", id) || el.get_string("name", id)) {
+                        held.insert(std::string(card_name_of_ref(id)));
+                    }
+                }
+            }
+        } else if (h->is_object()) {
+            for (const auto& [k, _] : h->object_val) {
+                if (!k.empty()) held.insert(std::string(card_name_of_ref(k)));
+            }
+        }
+    }
+    return held;
+}
+
 std::string format_not_sent_one_line(const bus::OutboundMail& mail, std::string cause) {
     if (cause.empty()) cause = "nova-bus refused it";
     if (cause.back() != '.') cause += '.';
@@ -227,20 +533,36 @@ bool set_nonblocking_cloexec(int fd) {
     return true;
 }
 
-bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
-                                              const std::vector<std::string>& args,
-                                              const std::string& stdin_text,
-                                              const std::string& fallback_home,
-                                              const std::string& redis_addr,
-                                              std::string bus_password,
-                                              std::uint64_t deadline_s,
-                                              const std::atomic<bool>& cancel_req) {
+struct HelperSecrets {
+    std::string bus_password;
+    std::string pg_dsn;
+    std::string sprint_pg_password;
+    void wipe() {
+        wipe_string(bus_password);
+        wipe_string(pg_dsn);
+        wipe_string(sprint_pg_password);
+    }
+};
+
+bus::NovaBusSendEnd run_clean_helper_process(const std::string& bin,
+                                             const std::vector<std::string>& args,
+                                             const std::string& stdin_text,
+                                             const std::string& fallback_home,
+                                             const std::string& redis_addr,
+                                             const std::vector<std::pair<std::string, std::string>>& extra_plain_env,
+                                             HelperSecrets secrets,
+                                             std::uint64_t deadline_s,
+                                             const std::atomic<bool>& cancel_req) {
     bus::NovaBusSendEnd res;
+    if (bin.empty()) {
+        secrets.wipe();
+        return res;
+    }
     int in_pipe[2] = {-1, -1};
     int out_pipe[2] = {-1, -1};
     int err_pipe[2] = {-1, -1};
     if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {
-        wipe_string(bus_password);
+        secrets.wipe();
         close_fd_quiet(in_pipe[0]); close_fd_quiet(in_pipe[1]);
         close_fd_quiet(out_pipe[0]); close_fd_quiet(out_pipe[1]);
         close_fd_quiet(err_pipe[0]); close_fd_quiet(err_pipe[1]);
@@ -256,13 +578,25 @@ bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
     }
     env_store.push_back("SHELL=" + login.shell);
     env_store.push_back("PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    env_store.push_back("LANG=C.UTF-8");
     env_store.push_back("NOVA_BUS_REDIS=" + (redis_addr.empty() ? std::string("127.0.0.1:6379") : redis_addr));
     env_store.push_back("NOVA_BUS_USER=bus");
-    std::size_t secret_idx = env_store.size();
-    if (!bus_password.empty()) {
-        env_store.push_back("NOVA_BUS_PASSWORD=" + bus_password);
+    for (const auto& [k, v] : extra_plain_env) env_store.push_back(k + "=" + v);
+
+    std::vector<std::size_t> secret_indices;
+    if (!secrets.bus_password.empty()) {
+        secret_indices.push_back(env_store.size());
+        env_store.push_back("NOVA_BUS_PASSWORD=" + secrets.bus_password);
     }
-    wipe_string(bus_password);
+    if (!secrets.pg_dsn.empty()) {
+        secret_indices.push_back(env_store.size());
+        env_store.push_back("NOVA_PG_DSN=" + secrets.pg_dsn);
+    }
+    if (!secrets.sprint_pg_password.empty()) {
+        secret_indices.push_back(env_store.size());
+        env_store.push_back("NOVA_SPRINT_PG_PASSWORD=" + secrets.sprint_pg_password);
+    }
+    secrets.wipe();
 
     std::vector<std::string> argv_store;
     argv_store.reserve(args.size() + 1);
@@ -279,7 +613,7 @@ bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
 
     const pid_t pid = ::fork();
     if (pid < 0) {
-        if (secret_idx < env_store.size()) wipe_string(env_store[secret_idx]);
+        for (std::size_t idx : secret_indices) wipe_string(env_store[idx]);
         close_fd_quiet(in_pipe[0]); close_fd_quiet(in_pipe[1]);
         close_fd_quiet(out_pipe[0]); close_fd_quiet(out_pipe[1]);
         close_fd_quiet(err_pipe[0]); close_fd_quiet(err_pipe[1]);
@@ -299,7 +633,7 @@ bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
     }
 
     (void)::setpgid(pid, pid);
-    if (secret_idx < env_store.size()) wipe_string(env_store[secret_idx]);
+    for (std::size_t idx : secret_indices) wipe_string(env_store[idx]);
     close_fd_quiet(in_pipe[0]);
     close_fd_quiet(out_pipe[1]);
     close_fd_quiet(err_pipe[1]);
@@ -353,7 +687,7 @@ bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
             for (;;) {
                 const ssize_t n = ::read(fd, buf, sizeof(buf));
                 if (n > 0) {
-                    if (dst.size() < 65536) dst.append(buf, static_cast<std::size_t>(n));
+                    if (dst.size() < 262144) dst.append(buf, static_cast<std::size_t>(n));
                 } else if (n == 0) {
                     close_fd_quiet(fd);
                     break;
@@ -386,6 +720,20 @@ bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
         }
     }
     return res;
+}
+
+bus::NovaBusSendEnd run_nova_bus_send_process(const std::string& bin,
+                                              const std::vector<std::string>& args,
+                                              const std::string& stdin_text,
+                                              const std::string& fallback_home,
+                                              const std::string& redis_addr,
+                                              std::string bus_password,
+                                              std::uint64_t deadline_s,
+                                              const std::atomic<bool>& cancel_req) {
+    HelperSecrets sec;
+    sec.bus_password = std::move(bus_password);
+    return run_clean_helper_process(bin, args, stdin_text, fallback_home, redis_addr, {}, std::move(sec), deadline_s,
+                                    cancel_req);
 }
 #endif
 
@@ -550,6 +898,15 @@ struct OutsideBusRuntime::Impl {
         std::uint64_t accepted_ms = 0;
     };
 
+    struct ParkedClient {
+        int fd = -1;
+#if !defined(_WIN32)
+        ~ParkedClient() {
+            if (fd >= 0) (void)::close(fd);
+        }
+#endif
+    };
+
     struct HookSlot {
         std::string ai;
         std::string redis_addr;
@@ -564,6 +921,7 @@ struct OutsideBusRuntime::Impl {
 #endif
         std::string out_buf;
         std::vector<ClientConn> clients;
+        std::vector<std::shared_ptr<ParkedClient>> parked_wakes;
         std::uint64_t next_start_ms = 0;
         std::uint64_t backoff_ms = kHookBackoffInitMs;
         std::uint64_t refusals = 0;
@@ -584,6 +942,12 @@ struct OutsideBusRuntime::Impl {
     std::uint64_t roster_fail_ms = 0;
 
     std::map<std::string, HookSlot> hooks;  // key: local AI name
+    std::map<std::string, std::uint64_t> nags_counted;      // lower(ai) -> total nags
+    std::map<std::string, std::string> last_counted_nag_id; // lower(ai) -> last message id counted
+    std::set<std::string> rehook_in_flight;                 // lower(ai)
+    std::set<std::string> rehook_queued;                    // lower(ai)
+    bool sprint_recovery_running = false;
+    bool sprint_recovery_done = false;
 
     Impl(bus::BusEngine& b, bus::OutsideBridge& br, std::shared_ptr<AsyncJobCoordinator> jobs, Config c)
         : bus(b), bridge(br), async_jobs(std::move(jobs)), cfg(std::move(c)) {}
@@ -629,6 +993,378 @@ struct OutsideBusRuntime::Impl {
             return env_r;
         }
         return "127.0.0.1:6379";
+    }
+
+    std::string nova_sprint_binary() const {
+        if (cfg.test_helpers.has_value() && !cfg.test_helpers->nova_sprint_bin.empty()) {
+            return cfg.test_helpers->nova_sprint_bin;
+        }
+        if (!cfg.nova_bin_dir.empty()) return cfg.nova_bin_dir + "/nova-sprint";
+        if (!cfg.login_home.empty()) return cfg.login_home + "/.local/bin/nova-sprint";
+        return {};
+    }
+
+#if !defined(_WIN32)
+    HelperSecrets read_sprint_secrets() const {
+        HelperSecrets s;
+        if (cfg.service_secret) {
+            s.bus_password = cfg.service_secret("NOVA_BUS_PASSWORD");
+            s.pg_dsn = cfg.service_secret("NOVA_PG_DSN");
+            s.sprint_pg_password = cfg.service_secret("NOVA_SPRINT_PG_PASSWORD");
+        }
+        return s;
+    }
+
+    std::vector<std::pair<std::string, std::string>> sprint_plain_env(const std::string& ai) const {
+        std::vector<std::pair<std::string, std::string>> out = {
+            {"NOVA_SPRINT_AS", ai},
+            {"NOVA_SPRINT_BUS_OWNER", "nexus-server"},
+        };
+        std::string sp_addr;
+        if (core::platform::environment_value("NOVA_SPRINT_ADDR", sp_addr) && !sp_addr.empty()) {
+            out.emplace_back("NOVA_SPRINT_ADDR", sp_addr);
+        }
+        return out;
+    }
+#endif
+
+    bool ai_is_wakeable(const std::string& ai) {
+        const std::string low = bus::ascii_lower(ai);
+        if (bus.stopped(low) || bus.presence(ai).duty == bus::Duty::Off) return false;
+        const bus::BusState st = bus.snapshot();
+        std::uint64_t sid = 0;
+        for (const auto& s : st.sessions) {
+            if (!s.archived && bus::ascii_lower(s.ai_name) == low) {
+                sid = s.id;
+                break;
+            }
+        }
+        if (sid == 0 && cfg.ensure_ai_session) {
+            (void)cfg.ensure_ai_session(ai);
+            for (const auto& s : bus.snapshot().sessions) {
+                if (!s.archived && bus::ascii_lower(s.ai_name) == low) {
+                    sid = s.id;
+                    break;
+                }
+            }
+        }
+        if (sid != 0 && cfg.wake_refusal && !cfg.wake_refusal(ai, sid).empty()) return false;
+        return true;
+    }
+
+    void count_sprint_nags(const std::string& ai, const ParsedBusFrame& frame, std::uint64_t nags) {
+        const std::string low = bus::ascii_lower(ai);
+        std::uint64_t before = 0, total = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            std::string& last = last_counted_nag_id[low];
+            if (last == frame.id) return;
+            last = frame.id;
+            std::uint64_t& cur = nags_counted[low];
+            before = cur;
+            cur += nags;
+            total = cur;
+        }
+        if (bit_width_u64(before) == bit_width_u64(total)) return;
+        std::string latest;
+        for (std::string_view line : split_lines_sv(frame.body)) {
+            if (is_nag_line(line)) latest = first_nonempty_line(line, 200);
+        }
+        if (latest.empty()) latest = first_nonempty_line(frame.body, 200);
+        log_line(ai + ": " + std::to_string(total) + (total == 1 ? " nag" : " nags") +
+                 " from sprint counted, never a turn, never shown and never kept (NUDGE and MERGING); "
+                 "the latest, in message " + frame.id + ": " + latest);
+    }
+
+    void schedule_rehook(const std::string& ai, const std::string& redis_addr) {
+#if defined(_WIN32)
+        (void)ai; (void)redis_addr;
+#else
+        if (!async_jobs || !cfg.live_allowed || !cfg.live_allowed()) return;
+        const std::string sprint_bin = nova_sprint_binary();
+        std::error_code ec;
+        if (sprint_bin.empty() || !std::filesystem::exists(sprint_bin, ec)) return;
+
+        const std::string low = bus::ascii_lower(ai);
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            if (rehook_in_flight.count(low) != 0) {
+                rehook_queued.insert(low);
+                return;
+            }
+            rehook_in_flight.insert(low);
+        }
+
+        HelperSecrets sec = read_sprint_secrets();
+        const auto plain_env = sprint_plain_env(ai);
+        const std::string fallback_home = cfg.login_home;
+        const std::uint64_t job_now = now_ms();
+        auto log_msg = std::make_shared<std::string>();
+
+        AsyncJobSpec spec;
+        spec.ai_name = "server";
+        spec.session_id = "0";
+        if (cfg.connection) spec.conn = cfg.connection();
+        spec.tool_name = "outside_sprint_rehook";
+        spec.passes_drain = true;
+        spec.started_at_ms = job_now;
+        spec.deadline_ms = job_now == 0 ? 0 : job_now + 105000;
+        spec.work = [sprint_bin, ai, low, redis_addr, fallback_home, plain_env, sec = std::move(sec), log_msg](
+                        const std::atomic<bool>& cancel) mutable -> std::string {
+            if (cancel.load(std::memory_order_relaxed)) {
+                sec.wipe();
+                return "cancelled";
+            }
+            HelperSecrets sec_hook = sec;
+            // Step 1: `nova-sprint show <ai> --as <ai>` (NO --json flag!).
+            const bus::NovaBusSendEnd shown = run_clean_helper_process(
+                sprint_bin, {"show", ai, "--as", ai}, {}, fallback_home, redis_addr, plain_env, std::move(sec),
+                kSprintShowSeconds, cancel);
+            if (!shown.launched || shown.timed_out || shown.signaled || shown.exit_code != 0) {
+                sec_hook.wipe();
+                return "none";
+            }
+            broker::JsonValue row;
+            std::string row_name, role, session;
+            if (!extract_sprint_show_json(shown.out, row) || !row.get_string("name", row_name) ||
+                bus::ascii_lower(row_name) != low) {
+                sec_hook.wipe();
+                return "none";
+            }
+            (void)row.get_string("role", role);
+            (void)row.get_string("session", session);
+            if ((role != "worker" && role != "coordinator") || session.empty()) {
+                sec_hook.wipe();
+                return "none";
+            }
+            // Step 2: Only rehook an AI that was already hooked in (`role` in worker/coordinator and non-empty `session`).
+            const bus::NovaBusSendEnd hooked = run_clean_helper_process(
+                sprint_bin, {"hook", "--role", role, "--as", ai}, {}, fallback_home, redis_addr, plain_env,
+                std::move(sec_hook), kSprintHookSeconds, cancel);
+            if (hooked.launched && !hooked.timed_out && !hooked.signaled && hooked.exit_code == 0) {
+                *log_msg = "REHOOKED " + ai + " role=" + role + " (its own hook, on the bus hook started again)";
+                return "rehooked";
+            }
+            return "refused";
+        };
+        spec.on_reply = [this, ai, low, redis_addr, log_msg](std::string kind) {
+            if (kind == "rehooked" && !log_msg->empty()) log_line(*log_msg);
+            bool run_again = false;
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                rehook_in_flight.erase(low);
+                if (rehook_queued.erase(low) != 0) run_again = true;
+            }
+            if (run_again && cfg.live_allowed && cfg.live_allowed()) {
+                schedule_rehook(ai, redis_addr);
+            }
+        };
+        spec.make_timeout_reply = [] { return "timeout"; };
+        spec.make_cancel_reply = [] { return "cancelled"; };
+        if (!async_jobs->submit(std::move(spec)).ok()) {
+            std::lock_guard<std::mutex> lock(mu);
+            rehook_in_flight.erase(low);
+            rehook_queued.erase(low);
+        }
+#endif
+    }
+
+    void maybe_run_startup_sprint_recovery() {
+#if !defined(_WIN32)
+        if (sprint_recovery_done || sprint_recovery_running) return;
+        if (!cfg.live_allowed || !cfg.live_allowed()) return;
+
+        std::vector<bus::SprintClaimIntent> pending;
+        if (!bridge.pending_sprint_claims(pending).ok || pending.empty()) {
+            sprint_recovery_done = true;
+            return;
+        }
+
+        const std::vector<std::string> locals = cfg.local_ais ? cfg.local_ais() : std::vector<std::string>{};
+        std::map<std::string, std::string> local_by_lower;
+        for (const auto& a : locals) local_by_lower[bus::ascii_lower(a)] = a;
+
+        // Resolve already-Claimed intents immediately on the loop when wakeable; gather Claiming intents for off-loop show/release.
+        struct ToProbe {
+            bus::SprintClaimIntent intent;
+            std::string canonical_ai;
+            bool active_and_wakeable = false;
+        };
+        std::vector<ToProbe> probes;
+        for (const auto& intent : pending) {
+            std::string inbox_low = bus::ascii_lower(intent.inbox);
+            if (inbox_low.rfind("nexus/", 0) == 0) inbox_low.erase(0, 6);
+            const auto lit = local_by_lower.find(inbox_low);
+            const std::string canonical_ai = (lit != local_by_lower.end()) ? lit->second : inbox_low;
+            const bool active_ai = (lit != local_by_lower.end());
+            const bool can_wake = active_ai && ai_is_wakeable(canonical_ai);
+
+            if (intent.stage == bus::SprintClaimStage::Claimed && can_wake) {
+                const auto res = bridge.resolve_sprint_claim_recovered(
+                    intent.inbox, intent.outside_id, intent.taken_body, intent.outside_note, now_ms());
+                if (res.acknowledge()) continue;
+            }
+            probes.push_back(ToProbe{intent, canonical_ai, can_wake});
+        }
+
+        if (probes.empty()) {
+            sprint_recovery_done = true;
+            return;
+        }
+
+        const std::string sprint_bin = nova_sprint_binary();
+        std::error_code ec;
+        if (sprint_bin.empty() || !std::filesystem::exists(sprint_bin, ec) || !async_jobs) {
+            // Without a sprint binary, deliver any saved brief or raw deal for wakeable AIs so nothing hangs forever.
+            for (const auto& p : probes) {
+                if (p.active_and_wakeable) {
+                    (void)bridge.resolve_sprint_claim_recovered(p.intent.inbox, p.intent.outside_id, {}, {}, now_ms());
+                }
+            }
+            sprint_recovery_done = true;
+            return;
+        }
+
+        sprint_recovery_running = true;
+        HelperSecrets sec = read_sprint_secrets();
+        const std::string redis_addr = discover_default_redis();
+        const std::string fallback_home = cfg.login_home;
+        const std::uint64_t job_now = now_ms();
+
+        struct ProbeDecision {
+            bus::SprintClaimIntent intent;
+            bool deliver_recovered = false;
+            bool clear_released = false;
+            std::string recovered_body;
+            std::string recovered_note;
+        };
+        auto decisions = std::make_shared<std::vector<ProbeDecision>>();
+
+        AsyncJobSpec spec;
+        spec.ai_name = "server";
+        spec.session_id = "0";
+        if (cfg.connection) spec.conn = cfg.connection();
+        spec.tool_name = "outside_sprint_recovery";
+        spec.passes_drain = false;
+        spec.started_at_ms = job_now;
+        spec.deadline_ms = job_now == 0 ? 0 : job_now + 30000;
+        spec.work = [probes, sprint_bin, redis_addr, fallback_home, sec = std::move(sec), decisions](
+                        const std::atomic<bool>& cancel) mutable -> std::string {
+            for (const auto& p : probes) {
+                if (cancel.load(std::memory_order_relaxed)) break;
+                const auto plain_env = std::vector<std::pair<std::string, std::string>>{
+                    {"NOVA_SPRINT_AS", p.canonical_ai},
+                    {"NOVA_SPRINT_BUS_OWNER", "nexus-server"},
+                };
+                // Inspect `nova-sprint show <ai> --as <ai>` (NO --json flag!).
+                HelperSecrets sec_show = sec;
+                const bus::NovaBusSendEnd row_out = run_clean_helper_process(
+                    sprint_bin, {"show", p.canonical_ai, "--as", p.canonical_ai}, {}, fallback_home, redis_addr,
+                    plain_env, std::move(sec_show), kSprintShowSeconds, cancel);
+                if (!row_out.launched || row_out.timed_out || row_out.signaled || row_out.exit_code != 0) {
+                    continue;
+                }
+                broker::JsonValue row_doc;
+                std::set<std::string> hand;
+                if (extract_sprint_show_json(row_out.out, row_doc)) {
+                    hand = cards_in_ai_row_json(row_doc);
+                }
+
+                std::vector<std::string> held_cards;
+                for (const auto& card : p.intent.card_ids) {
+                    if (hand.count(card) != 0) {
+                        held_cards.push_back(card);
+                        continue;
+                    }
+                    // Also check `nova-sprint show <card> --as <ai>` in case the row format omitted `hand`.
+                    HelperSecrets sec_c = sec;
+                    const bus::NovaBusSendEnd card_out = run_clean_helper_process(
+                        sprint_bin, {"show", card, "--as", p.canonical_ai}, {}, fallback_home, redis_addr, plain_env,
+                        std::move(sec_c), kSprintShowSeconds, cancel);
+                    broker::JsonValue card_doc;
+                    if (card_out.launched && !card_out.timed_out && !card_out.signaled && card_out.exit_code == 0 &&
+                        extract_sprint_show_json(card_out.out, card_doc)) {
+                        std::string owner;
+                        if ((card_doc.get_string("of", owner) || card_doc.get_string("assignee", owner) ||
+                             card_doc.get_string("holder", owner)) &&
+                            bus::ascii_lower(owner) == bus::ascii_lower(p.canonical_ai)) {
+                            held_cards.push_back(card);
+                        }
+                    }
+                }
+
+                ProbeDecision d;
+                d.intent = p.intent;
+                if (held_cards.empty()) {
+                    // wake never claimed the card before crash: clear intent without marking outside_id seen!
+                    d.clear_released = true;
+                    decisions->push_back(std::move(d));
+                    continue;
+                }
+
+                if (p.active_and_wakeable) {
+                    // Fetch brief for each held card via `nova-sprint show <card> --as <ai>`.
+                    std::string combined;
+                    bool all_shown = true;
+                    for (const auto& card : held_cards) {
+                        HelperSecrets sec_b = sec;
+                        const bus::NovaBusSendEnd card_out = run_clean_helper_process(
+                            sprint_bin, {"show", card, "--as", p.canonical_ai}, {}, fallback_home, redis_addr,
+                            plain_env, std::move(sec_b), kSprintShowSeconds, cancel);
+                        if (!card_out.launched || card_out.timed_out || card_out.signaled || card_out.exit_code != 0) {
+                            all_shown = false;
+                            break;
+                        }
+                        if (!combined.empty()) combined += "\n\n";
+                        combined += "TAKEN " + card + " (recovered after restart)\n" + card_out.out;
+                    }
+                    if (all_shown) {
+                        d.deliver_recovered = true;
+                        d.recovered_body = !p.intent.taken_body.empty() ? p.intent.taken_body : std::move(combined);
+                        d.recovered_note = p.intent.outside_note;
+                        decisions->push_back(std::move(d));
+                        continue;
+                    }
+                }
+
+                // AI is stopped/removed or brief could not be read: release every held card back via `nova-sprint release <card> --as <ai>`.
+                bool all_released = true;
+                for (const auto& card : held_cards) {
+                    HelperSecrets sec_rel = sec;
+                    const bus::NovaBusSendEnd rel_out = run_clean_helper_process(
+                        sprint_bin, {"release", card, "--as", p.canonical_ai}, {}, fallback_home, redis_addr,
+                        plain_env, std::move(sec_rel), kSprintShowSeconds, cancel);
+                    if (!rel_out.launched || rel_out.timed_out || rel_out.signaled || rel_out.exit_code != 0) {
+                        all_released = false;
+                    }
+                }
+                if (all_released) {
+                    d.clear_released = true;
+                    decisions->push_back(std::move(d));
+                }
+            }
+            sec.wipe();
+            return "ok";
+        };
+        spec.on_reply = [this, decisions](std::string) {
+            sprint_recovery_running = false;
+            sprint_recovery_done = true;
+            const std::uint64_t t_now = now_ms();
+            for (const auto& d : *decisions) {
+                if (d.deliver_recovered) {
+                    (void)bridge.resolve_sprint_claim_recovered(
+                        d.intent.inbox, d.intent.outside_id, d.recovered_body, d.recovered_note, t_now);
+                } else if (d.clear_released) {
+                    (void)bridge.resolve_sprint_claim_released(d.intent.inbox, d.intent.outside_id, t_now);
+                }
+            }
+        };
+        spec.make_timeout_reply = [] { return "timeout"; };
+        spec.make_cancel_reply = [] { return "cancelled"; };
+        if (!async_jobs->submit(std::move(spec)).ok()) {
+            sprint_recovery_running = false;
+        }
+#endif
     }
 
     std::string nova_bus_binary() const {
@@ -780,10 +1516,12 @@ struct OutsideBusRuntime::Impl {
         AsyncJobSpec spec;
         spec.ai_name = "server";
         spec.session_id = "0";
+        if (cfg.connection) spec.conn = cfg.connection();
+        const std::uint64_t job_now = now_ms();
         spec.tool_name = "outside_bus_roster";
         spec.passes_drain = true;
-        spec.started_at_ms = t;
-        spec.deadline_ms = t + 7000;
+        spec.started_at_ms = job_now;
+        spec.deadline_ms = job_now == 0 ? 0 : job_now + 7000;
         spec.work = [reader = std::move(reader), locals, harnesses, def_redis, out](const std::atomic<bool>& cancel) -> std::string {
             if (cancel.load(std::memory_order_relaxed)) return "cancelled";
             std::string json_text;
@@ -822,6 +1560,10 @@ struct OutsideBusRuntime::Impl {
     void close_hook_fds_only(HookSlot& h) {
         for (auto& c : h.clients) close_fd_quiet(c.fd);
         h.clients.clear();
+        for (auto& p : h.parked_wakes) {
+            if (p) close_fd_quiet(p->fd);
+        }
+        h.parked_wakes.clear();
         close_fd_quiet(h.listen_fd);
         close_fd_quiet(h.out_fd);
         if (!h.sock_path.empty()) {
@@ -893,6 +1635,7 @@ struct OutsideBusRuntime::Impl {
         }
         env_store.push_back("SHELL=" + login.shell);
         env_store.push_back("PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+    env_store.push_back("LANG=C.UTF-8");
         env_store.push_back("NOVA_BUS_REDIS=" + h.redis_addr);
         env_store.push_back("NOVA_BUS_USER=bus");
         std::string pw = cfg.service_secret ? cfg.service_secret("NOVA_BUS_PASSWORD") : std::string{};
@@ -963,7 +1706,12 @@ struct OutsideBusRuntime::Impl {
     void handle_hook_stdout_line(HookSlot& h, std::string_view line) {
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         if (line.rfind("HOOK OK name=", 0) == 0) {
-            (void)h.claim_gate.claimed(h.refusals > 0);
+            const auto claim = h.claim_gate.claimed(h.refusals > 0);
+            if (claim == BusClaimGate::Claim::Run) {
+                schedule_rehook(h.ai, h.redis_addr);
+            } else if (claim == BusClaimGate::Claim::HoldSaid) {
+                log_line("nexus-server: sprint rehook for " + h.ai + " held until its inbox next admits a message");
+            }
         }
     }
 
@@ -1046,6 +1794,128 @@ struct OutsideBusRuntime::Impl {
             }
         }
 
+        if (sender_low == "sprint") {
+            const SprintSortedMail sorted = sort_sprint_mail(frame.subject, frame.body);
+            if (sorted.nags > 0) count_sprint_nags(h.ai, frame, sorted.nags);
+            if (sorted.kind == SprintMailKind::Quiet) {
+                h.refusals = 0;
+                h.backoff_ms = kHookBackoffInitMs;
+                if (h.claim_gate.admitted()) schedule_rehook(h.ai, h.redis_addr);
+                finish_client(c, /*ack=*/true);
+                return;
+            }
+            if (sorted.kind == SprintMailKind::Take) {
+                const std::string inbox_low = bus::ascii_lower(h.ai);
+                const std::string dedupe_key = bus::OutsideBridge::inbound_key(inbox_low, frame.id);
+                // If startup recovery already committed this DEAL under (inbox, outside_id), deduplicate & ack immediately!
+                if (bus.snapshot().seen_upstream_ids.count(dedupe_key) != 0) {
+                    h.refusals = 0;
+                    h.backoff_ms = kHookBackoffInitMs;
+                    if (h.claim_gate.admitted()) schedule_rehook(h.ai, h.redis_addr);
+                    finish_client(c, /*ack=*/true);
+                    return;
+                }
+                // Check wakeability FIRST before writing SprintClaimIntent or spawning nova-sprint wake!
+                if (!ai_is_wakeable(h.ai)) {
+                    bus.note_outside_waiting(h.ai, frame.id, frame.from, frame.subject, now_ms());
+                    ++h.refusals;
+                    finish_client(c, /*ack=*/false);
+                    return;
+                }
+
+                const std::vector<std::string> card_ids = extract_deal_cards(sorted.body, h.ai);
+                if (!bridge
+                         .begin_sprint_claim(inbox_low, frame.id, frame.reply_to, frame.subject, sorted.body, card_ids,
+                                             now_ms())
+                         .ok) {
+                    ++h.refusals;
+                    finish_client(c, /*ack=*/false);
+                    return;
+                }
+
+                auto parked = std::make_shared<ParkedClient>();
+                parked->fd = c.fd;
+                c.fd = -1;
+                h.parked_wakes.push_back(parked);
+
+                const std::string sprint_bin = nova_sprint_binary();
+                const std::string wake_stdin =
+                    escape_tsv_field(frame.id) + "\tsprint\t" +
+                    (frame.reply_to.empty() ? std::string("-") : escape_tsv_field(frame.reply_to)) + "\t" +
+                    escape_tsv_field(frame.subject) + "\t" + escape_tsv_field(sorted.body) + "\n";
+                HelperSecrets sec = read_sprint_secrets();
+                const auto plain_env = sprint_plain_env(h.ai);
+                const std::string fallback_home = cfg.login_home;
+                const std::string redis_addr = h.redis_addr;
+                const std::string ai_name = h.ai;
+                const std::uint64_t wake_s =
+                    (cfg.test_helpers.has_value() && cfg.test_helpers->sprint_wake_s > 0)
+                        ? cfg.test_helpers->sprint_wake_s
+                        : kSprintWakeSeconds;
+                const std::uint64_t job_now = now_ms();
+                auto wake_end = std::make_shared<bus::NovaBusSendEnd>();
+
+                AsyncJobSpec spec;
+                spec.ai_name = "server";
+                spec.session_id = "0";
+                if (cfg.connection) spec.conn = cfg.connection();
+                spec.tool_name = "outside_sprint_wake";
+                spec.passes_drain = false;
+                spec.started_at_ms = job_now;
+                spec.deadline_ms = job_now == 0 ? 0 : job_now + (wake_s + 2) * 1000;
+                spec.work = [sprint_bin, ai_name, wake_stdin, fallback_home, redis_addr, plain_env,
+                             sec = std::move(sec), wake_s, wake_end](const std::atomic<bool>& cancel) mutable -> std::string {
+                    *wake_end = run_clean_helper_process(
+                        sprint_bin, {"wake", "--as", ai_name}, wake_stdin, fallback_home, redis_addr, plain_env,
+                        std::move(sec), wake_s, cancel);
+                    return "ok";
+                };
+                spec.on_reply = [this, ai_name, inbox_low, redis_addr, frame, deal_body = sorted.body, wake_s,
+                                 wake_end, parked](std::string kind) {
+                    if (kind == "timeout" && !wake_end->launched) wake_end->timed_out = true;
+                    if (cfg.test_helpers.has_value() && cfg.test_helpers->simulate_crash_after_sprint_wake) {
+                        // Test fault: simulate process crash right after nova-sprint wake claimed the card and before
+                        // commit_sprint_claim or 'K' acknowledgement!
+                        close_fd_quiet(parked->fd);
+                        return;
+                    }
+                    const SprintShownDeal shown =
+                        evaluate_sprint_wake(ai_name, frame.id, deal_body, *wake_end, wake_s);
+                    (void)ai_is_wakeable(ai_name);  // ensures continuing session exists when wakeable
+                    (void)bridge.note_sprint_claimed(inbox_low, frame.id, shown.text, shown.notes, now_ms());
+                    const bus::InboundResult res =
+                        bridge.commit_sprint_claim(inbox_low, frame.id, shown.text, shown.notes, now_ms());
+                    ClientConn tmp_conn;
+                    tmp_conn.fd = parked->fd;
+                    parked->fd = -1;
+                    const auto hit = hooks.find(ai_name);
+                    if (res.acknowledge()) {
+                        if (hit != hooks.end()) {
+                            hit->second.refusals = 0;
+                            hit->second.backoff_ms = kHookBackoffInitMs;
+                            if (hit->second.claim_gate.admitted()) schedule_rehook(ai_name, redis_addr);
+                        }
+                        finish_client(tmp_conn, /*ack=*/true);
+                    } else {
+                        if (hit != hooks.end()) ++hit->second.refusals;
+                        finish_client(tmp_conn, /*ack=*/false);
+                    }
+                };
+                spec.make_timeout_reply = [] { return "timeout"; };
+                spec.make_cancel_reply = [] { return "cancelled"; };
+                if (!async_jobs || !async_jobs->submit(std::move(spec)).ok()) {
+                    ClientConn tmp_conn;
+                    tmp_conn.fd = parked->fd;
+                    parked->fd = -1;
+                    ++h.refusals;
+                    finish_client(tmp_conn, /*ack=*/false);
+                }
+                return;
+            }
+            // SprintMailKind::Turn: deliver sorted.body (without any stripped nag lines).
+            frame.body = sorted.body;
+        }
+
         // Create a primary session on demand if the AI is wakeable and currently has no live tab (v1 hub.cpp:1803-1806).
         if (!bus.stopped(bus::ascii_lower(h.ai)) && bus.presence(h.ai).duty != bus::Duty::Off) {
             bool has_live = false;
@@ -1065,7 +1935,7 @@ struct OutsideBusRuntime::Impl {
         if (res.acknowledge()) {
             h.refusals = 0;
             h.backoff_ms = kHookBackoffInitMs;
-            (void)h.claim_gate.admitted();
+            if (h.claim_gate.admitted()) schedule_rehook(h.ai, h.redis_addr);
             finish_client(c, /*ack=*/true);
         } else {
             ++h.refusals;
@@ -1133,6 +2003,8 @@ struct OutsideBusRuntime::Impl {
     }
 
     void reap_and_supervise_hooks() {
+        maybe_run_startup_sprint_recovery();
+        if (sprint_recovery_running) return;
         const std::uint64_t t_ms = steady_ms();
         std::map<std::string, std::string> wanted;
         {
@@ -1299,6 +2171,12 @@ bool OutsideBusRuntime::has_active_hook(const std::string& ai) const {
     (void)ai;
 #endif
     return false;
+}
+
+std::uint64_t OutsideBusRuntime::sprint_nag_count(const std::string& ai) const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    const auto it = impl_->nags_counted.find(bus::ascii_lower(ai));
+    return it == impl_->nags_counted.end() ? 0ULL : it->second;
 }
 
 std::optional<AsyncMcpToolPlan> OutsideBusRuntime::plan_outside_send(

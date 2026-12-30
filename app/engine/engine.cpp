@@ -3815,6 +3815,7 @@ void UnifiedServerEngine::open_outside_bus(const broker::BrokerDirectory& dir,
     c.login_home = cfg_.login_home;
     c.nova_bin_dir = cfg_.nova_bin_dir;
     c.test_helpers = cfg_.outside_bus_test_helpers;
+    c.connection = [this] { return default_async_conn_; };
     c.live_allowed = [this] { return outside_bus_live_allowed(); };
     c.now_ms = [clk = bus_clock_]() -> std::uint64_t { return clk != nullptr ? clk->now_ms() : 0ULL; };
     c.steady_ms = [this]() -> std::uint64_t {

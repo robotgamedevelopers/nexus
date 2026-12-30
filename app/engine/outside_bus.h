@@ -38,6 +38,7 @@ struct OutsideBusTestHelpers {
     std::map<std::string, std::string> ai_inboxes;
     std::uint64_t send_deadline_s = 0;  // 0 -> bus::kNovaBusSendDeadlineS (15 s)
     std::uint64_t sprint_wake_s = 0;    // 0 -> 6 s
+    bool simulate_crash_after_sprint_wake = false;  // test fault: drop wake result before commit_sprint_claim
 };
 
 // Streaming helper invoked by `nova-bus hook --exec`: forwards stdin over `socket_path` and exits 0 iff `'K'` arrives.
@@ -88,6 +89,7 @@ public:
         std::string login_home;
         std::string nova_bin_dir;
         std::optional<OutsideBusTestHelpers> test_helpers;
+        std::function<AsyncConnectionTag()> connection;
         std::function<bool()> live_allowed;
         std::function<std::uint64_t()> now_ms;
         std::function<std::uint64_t()> steady_ms;
@@ -126,6 +128,7 @@ public:
     // Inspection helpers for deterministic engine tests.
     std::size_t active_hook_count() const;
     bool has_active_hook(const std::string& ai) const;
+    std::uint64_t sprint_nag_count(const std::string& ai) const;
 
 private:
     struct Impl;
