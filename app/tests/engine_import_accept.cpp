@@ -1043,7 +1043,8 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
 
     // What changes places: the same field of two sessions, of two entries, two messages, two notes.
     // What waits and is shown already has its entry, as v1 writes it; the same words were said before too.
-    for (const char* said : {"Then sweep.", "Lay the slates.", "Then sweep."}) roof.transcript.push_back(t::fixture_entry(0, said, at + 6500));
+    for (const char* said : {"Lay the slates.", "Then sweep.", "Then sweep."}) roof.transcript.push_back(t::fixture_entry(0, said, at + 6500));
+    roof.driver.waiting[2] = "Then sweep.";
     roof.driver.waiting.push_back("/goal Then the door.");
     roof.driver.waiting_goals = {1, 3};
     roof.queue.push_back("/goal The hearth.");
@@ -1084,7 +1085,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     pair("the words of two entries of one kind", all[1].transcript[1].text, all[1].transcript[5].text);
     pair("the times of two entries", all[5].transcript[0].at_ms, all[5].transcript[1].at_ms);
     pair("the kinds of two entries", all[5].transcript[0].kind, all[5].transcript[1].kind);
-    pair("two prompts that wait for one session", all[6].driver.waiting[0], all[6].driver.waiting[2]);
+    pair("two prompts that wait for one session", all[6].driver.waiting[0], all[6].driver.waiting[1]);
     pair("two queued prompts of one session", all[6].queue[0], all[6].queue[1]);
     pair("two held messages of one session", all[5].transcript[4], all[5].transcript[5]);
     pair("two notes to come's times", notes.wakes[1].due_ms, notes.wakes[3].due_ms);
@@ -1122,10 +1123,20 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     made.info = st.sessions[5].info;
     made.info.name = "made by the log";
     made.info.goal = "Begin.";
+    mig::V1Change away = info, picked = info, resumed = driver, cleared = info;
+    away.info = st.sessions[17].info;
+    away.info.closed = away.info.archived = true;
+    away.info.archived_ms = t::kT0 + 17;
+    picked.info = st.sessions[7].info;
+    picked.info.auto_account = true;
+    resumed.driver = st.sessions[5].driver;
+    resumed.driver.next_turn = 30;
+    cleared.info = st.sessions[3].info;
+    cleared.info.archived_ms += 3;
     std::string log;
     std::uint64_t n = 1;
     for (const auto& [id, changes] : std::vector<std::pair<std::uint64_t, std::vector<mig::V1Change>>>{
-             {2, {append}}, {6, {more, less}}, {14, {driver, more}}, {8, {info, append}}, {19, {made, append, more}}}) {
+             {2, {append}}, {6, {more, less}}, {14, {driver, more}}, {8, {info, append}}, {17, {away}}, {7, {picked}}, {5, {resumed}}, {3, {cleared}}, {19, {made, append, more}}}) {
         const auto rec = mig::encode_v1_log_record(++n, mig::encode_v1_record_payload(id, changes));
         log += std::string(rec.begin(), rec.end());
     }
@@ -1137,10 +1148,10 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     t::fixture_put(v1 + "/nexus-config/accounts.json",
                    R"({"version":3,"owner":"casey","accounts":[{"name":"acct-north","provider":"claude","billing":"subscription"},{"name":"acct-south","provider":"claude","billing":"subscription"},)"
                    R"({"name":"codex-a","provider":"codex","billing":"subscription"},{"name":"codex-b","provider":"codex","billing":"subscription"},)"
-                   R"({"name":"grok-a","provider":"grok","billing":"subscription"}]})" "\n");
+                   R"({"name":"grok-a","provider":"grok","billing":"subscription"},{"name":"grok-b","provider":"grok","billing":"subscription"}]})" "\n");
     t::fixture_put(v1 + "/nexus-config/ais.json",
                    R"({"version":2,"ais":[{"name":"alder","accounts":["acct-north","acct-south"],"admin":true},{"name":"birch","accounts":["acct-south","acct-north"]},)"
-                   R"({"name":"cedar","accounts":["codex-b","codex-a"]},{"name":"dale","accounts":["grok-a"]}]})" "\n");
+                   R"({"name":"cedar","accounts":["codex-a","codex-b"]},{"name":"dale","accounts":["grok-b","grok-a"],"default":"grok-a"}]})" "\n");
     for (const char* account : {"acct-north", "acct-south"}) t::fixture_put(v1 + "/accounts/" + account + "/oauth-token", std::string("made-up-token-of-") + account + "\n");
     for (const char* account : {"codex-a", "codex-b"}) t::fixture_put(v1 + "/harness/codex/" + account + "/.codex/auth.json", std::string("made-up-login-of-") + account);
     t::fixture_put(v1 + "/harness/grok/grok-a/.grok/auth.json", "made-up-login-of-grok-a");
