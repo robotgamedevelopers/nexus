@@ -65,7 +65,7 @@ Ended holder_ended(const std::string& socket, const volatile std::sig_atomic_t& 
     // From here on the signal ends the process, whether the wait has begun or not; until here it set `asked`.
     struct sigaction end{}, before{};
     end.sa_handler = [](int) { ::_exit(0); };
-    ::sigemptyset(&end.sa_mask);
+    sigemptyset(&end.sa_mask);     // a macro on the Mac
     if (::sigaction(SIGTERM, &end, &before) != 0 || asked != 0) {
         (void)::sigaction(SIGTERM, &before, nullptr);
         ::close(fd);
