@@ -9,7 +9,7 @@
 //     agents. That's bad.").
 //   - While the open turn's own prompt is not yet written (Claude is still in a turn of its own), nothing is written and
 //     nothing is stopped: a stop would drop that prompt. The queue goes joined, as the turn after it.
-//   - A turn that is in a nexus tool call the message can end (engine/live_calls.h) is not stopped either: the call is ended
+//   - A turn that is in a nexus tool call the message can end (engine/live_calls.h; none of Claude's) is not stopped: the call is ended
 //     and answered with v1's sentence, by which the AI ends its turn, knowing what still runs. When it does not, the next
 //     empty Enter stops the turn.
 //   - With no turn open, or nothing of the person's queued, nothing changes and nothing is kept for later.

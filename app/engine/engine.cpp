@@ -3187,8 +3187,8 @@ Status UnifiedServerEngine::open_components(
             return snap != nullptr ? snap->open_turn : 0;
         };
         lcfg.message_waits = [this](const std::string& id) { return drivers_ != nullptr && drivers_->person_waits_behind_turn(id); };
-        lcfg.own = [this](const std::string& id, const std::string& harness_call, std::uint64_t turn) {
-            return drivers_ != nullptr && drivers_->turn_waits_on(id, harness_call, turn);
+        lcfg.own = [this](const LiveCalls::Call& call) {
+            return drivers_ != nullptr && drivers_->turn_waits_on(call.session, call.turn);
         };
         live_calls_ = std::make_unique<LiveCalls>(*created_jobs, std::move(lcfg));
         if (drivers_ != nullptr) {

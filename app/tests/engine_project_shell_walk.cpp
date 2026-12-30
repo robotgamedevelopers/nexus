@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
     engine::LiveCalls::Config lc;
     lc.open_turn = [&](const std::string&) { return static_cast<std::uint64_t>(turn); };
     lc.message_waits = [&](const std::string&) { return message; };
-    lc.own = [](const std::string&, const std::string& harness_call, std::uint64_t) { return harness_call != "a sub-agent's"; };
+    lc.own = [](const engine::LiveCalls::Call& call) { return call.request.rfind("s:", 0) != 0; };
     engine::LiveCalls live(jobs, lc);
     broker::OwnedWorkLedger ledger;
     engine::ProjectShell::Config sc;
@@ -178,7 +178,7 @@ int main(int argc, char** argv) {
         calls.back().ssh = ssh;
         now_on = c;
         broker::CallerContext caller = caller_on(c);
-        if (apart) caller.harness_call = "a sub-agent's";
+        const std::string request = (apart ? "s:" : "i:") + std::to_string(r);
         const auto answer = [&calls, r](const broker::BrokerInfraResult& res) {
             Call& call = calls[static_cast<std::size_t>(r)];
             ++call.told;
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
             plan.timeout_ms = 90000;
             plan.spec.program = "/usr/bin/ssh";
             plan.spec.argv = {"/usr/bin/ssh", "bench", "call " + std::to_string(r)};
-            caller.request = "i:" + std::to_string(r);
+            caller.request = request;
             std::string why;
             const auto done = [&ledger, caller, plan, answer](const broker::CommandOutput& out) {
                 answer(broker::finish_ssh(caller, plan, out, ledger));
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
         } else {
             broker::JsonValue a = broker::JsonValue::make_object();
             a.set("command", broker::JsonValue::make_string("call " + std::to_string(r)));
-            shell.call(caller, "i:" + std::to_string(r), a, answer);
+            shell.call(caller, request, a, answer);
         }
         if (calls.back().told != 0) calls.back().undecided = false;
         emit(std::string(ssh ? "ssh" : "ask") + (apart ? "s" : ""), c);
@@ -346,7 +346,8 @@ int main(int argc, char** argv) {
             case 11: {
                 if (undecided.empty()) return;
                 const int r = undecided[random.below(static_cast<unsigned>(undecided.size()))];
-                shell.cancel(caller_on(calls[static_cast<std::size_t>(r)].conn), "i:" + std::to_string(r));
+                const Call& call = calls[static_cast<std::size_t>(r)];
+                shell.cancel(caller_on(call.conn), (call.apart ? "s:" : "i:") + std::to_string(r));
                 calls[static_cast<std::size_t>(r)].undecided = false;
                 emit("giveup", r);
                 return;

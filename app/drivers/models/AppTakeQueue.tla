@@ -18,9 +18,10 @@
      - otherwise the person's next turn is all of theirs joined (join), and the
        turn is stopped, once, only when no child agent runs and the AI was in no
        tool call that the message ends (call).
-   A nexus tool call the AI is in when the message goes in, or is to go next, is
-   ended (engine/live_calls.h, whose own model is EngineProjectShell.tla), so the
-   turn goes on to its end and is not stopped.
+   A nexus tool call the AI is in when the message is to go next is ended
+   (engine/live_calls.h, whose own model is EngineProjectShell.tla), so the turn
+   goes on to its end and is not stopped. Not on Claude (steers), as in v1: its
+   call goes on, and it reads the message when that has ended.
    At the turn's end or failure what was written into it was taken in, or is first in the
    queue again (back), and then opens a turn of its own before the joined one.
    The person's stop (Slate) drops theirs and the join, and holds the peers'
@@ -132,7 +133,8 @@ Peer == /\ ids < Prompts /\ s.phase # "signin"
         /\ UNCHANGED <<mine, dropped, killed, waited>>
 
 \* What the empty Enter leaves of the tool call.
-After(x) == [x EXCEPT !.call = @ /\ Fault = "leavecall"]
+Leaves == s.steers \/ Fault = "leavecall"
+After(x) == [x EXCEPT !.call = @ /\ Leaves]
 Take ==
     /\ IF s.phase \notin {"working", "stopping"} \/ Persons(s.q) = <<>>
        THEN UNCHANGED <<s, dropped, written, killed, asked>>
@@ -153,12 +155,12 @@ Take ==
                    /\ asked' = FALSE
                    /\ UNCHANGED <<dropped, killed>>
               [] OTHER ->
-                   LET stops == s.phase = "working" /\ ((s.agents = 0 /\ (~s.call \/ Fault = "leavecall")) \/ Fault = "stopagents") IN
+                   LET stops == s.phase = "working" /\ ((s.agents = 0 /\ (~s.call \/ Leaves)) \/ Fault = "stopagents") IN
                    /\ s' = [After(s) EXCEPT !.join = TRUE, !.phase = IF stops THEN "stopping" ELSE @, !.call = @ /\ ~stops]
                    /\ killed' = (killed \/ (stops /\ s.agents > 0))
                    /\ asked' = TRUE
                    /\ UNCHANGED <<dropped, written>>
-    /\ waited' = (waited \/ (s.phase = "working" /\ Persons(s.q) # <<>> /\ s'.call))
+    /\ waited' = (waited \/ (s.phase = "working" /\ ~s.steers /\ Persons(s.q) # <<>> /\ s'.call))
     /\ UNCHANGED <<ids, mine, split>>
 
 \* The person's stop (blank_slate): not taken to a down driver by the walk.
@@ -265,7 +267,7 @@ IntoOpenTurn == s.into # <<>> => s.phase \in {"working", "stopping"} /\ s.steers
 \* The empty Enter ends no child agent.
 KeepsAgents == ~killed
 
-\* Nor does it leave the person's message behind a tool call.
+\* Nor does it leave the person's message behind a tool call, but on Claude.
 EndsCall == ~waited
 CallInTurn == s.call => s.phase = "working"
 

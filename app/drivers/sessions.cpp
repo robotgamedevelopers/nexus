@@ -4888,13 +4888,12 @@ bool DriverSessionManager::person_waits_behind_turn(const std::string& session_i
     });
 }
 
-bool DriverSessionManager::turn_waits_on(const std::string& session_id, std::string_view harness_call,
-                                         std::uint64_t turn) const {
+bool DriverSessionManager::turn_waits_on(const std::string& session_id, std::uint64_t turn) const {
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) return false;
     const Runtime& rt = it->second;
     switch (rt.snap.config.harness) {
-        case Harness::Claude: return harness_call.empty() || (rt.adapter && rt.adapter->own_call(harness_call));
+        case Harness::Claude: return false;
         case Harness::Codex: return turn == rt.snap.open_turn && rt.adapter && rt.adapter->in_own_call();
         case Harness::Muse: return turn == rt.snap.open_turn;
         case Harness::Antigravity:

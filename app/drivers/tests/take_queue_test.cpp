@@ -271,7 +271,7 @@ void test_joined_next_turn() {
 // The AI is in a nexus tool call that the message ends: it is ended and the turn is not stopped, child agents or none, and
 // the prompts go next, joined. With no call to end, the empty Enter is what it was. Another AI's message ends none.
 void test_a_tool_call_is_ended_not_the_turn() {
-    for (const Harness harness : {Harness::Claude, Harness::Codex, Harness::Grok, Harness::Muse, Harness::Antigravity}) {
+    for (const Harness harness : {Harness::Codex, Harness::Grok, Harness::Muse, Harness::Antigravity}) {
         Rig r(harness);
         std::vector<std::string> ended;
         bool in_call = true;
@@ -289,24 +289,37 @@ void test_a_tool_call_is_ended_not_the_turn() {
         };
         CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
         CHECK(ended == std::vector<std::string>{"1"} && r.snap().open_turn == turn && stops() == 0);
-        CHECK(harness == Harness::Claude ? r.count("prompt-b") == 1 && r.snap().queue.empty() : r.mgr->joins_next_take("1"));
-        if (harness == Harness::Claude) continue;
+        CHECK(r.mgr->joins_next_take("1"));
         CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
         CHECK(ended.size() == 1 && stops() == 1);
     }
 }
 
+// Claude, as v1: a message that goes in while it is in a nexus tool call, or a /goal, is written into the turn, and the call
+// goes on to its own end. Nothing is stopped, and the turn goes on when the call has ended.
+void test_claude_reads_it_when_the_call_has_ended() {
+    for (const std::string said : {"prompt-b", "/goal prompt-b"}) {
+        Rig r;
+        r.start("one");
+        int ended = 0;
+        r.mgr->set_end_calls([&](const std::string& session) {
+            const bool ends = r.mgr->turn_waits_on(session, r.snap().open_turn);     // as engine/live_calls.h asks
+            ended += ends ? 1 : 0;
+            return ends;
+        });
+        r.say(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__nexus__nexus_ssh","input":{}}]}})");
+        const std::uint64_t turn = r.snap().open_turn;
+        r.send(said);
+        CHECK(r.mgr->take_queue("1", "\n\n", ++r.now).is_ok());
+        CHECK(ended == 0 && r.count("\"interrupt\"") == 0 && r.count("prompt-b") != 0);
+        CHECK(r.snap().open_turn == turn && r.snap().queue.empty());
+        r.say(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"done"}]}})");
+        CHECK(r.snap().open_turn == turn && ended == 0);
+    }
+}
+
 // Whose tool call it is, as each harness says it: a sub-agent's over the same connection is not the AI's own.
 void test_whose_call_it_is() {
-    Rig c;
-    c.send("one");
-    c.say(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_own","name":"mcp__nexus__nexus_ssh","input":{}}]}})");
-    c.say(R"({"type":"assistant","parent_tool_use_id":"toolu_task","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_sub","name":"mcp__nexus__nexus_ssh","input":{}}]}})");
-    CHECK(c.mgr->turn_waits_on("1", "toolu_own", 1) && !c.mgr->turn_waits_on("1", "toolu_sub", 1));
-    CHECK(!c.mgr->turn_waits_on("1", "toolu_unseen", 1) && c.mgr->turn_waits_on("1", "", 1));
-    c.say(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_own","content":"done"}]}})");
-    CHECK(!c.mgr->turn_waits_on("1", "toolu_own", 1));
-
     HarnessAdapter codex(Harness::Codex);
     codex.bind_codex_thread("root");
     std::vector<proto::DriverMessage> out;
@@ -328,9 +341,9 @@ void test_whose_call_it_is() {
         Rig r(harness);
         r.start("one");
         const std::uint64_t turn = r.snap().open_turn;
-        CHECK(r.mgr->turn_waits_on("1", "", turn));
-        CHECK(r.mgr->turn_waits_on("1", "", turn + 1) == (harness != Harness::Muse));
-        CHECK(!r.mgr->turn_waits_on("2", "", turn));
+        CHECK(r.mgr->turn_waits_on("1", turn));
+        CHECK(r.mgr->turn_waits_on("1", turn + 1) == (harness != Harness::Muse));
+        CHECK(!r.mgr->turn_waits_on("2", turn));
     }
 }
 
@@ -1854,6 +1867,7 @@ int main(int argc, char** argv) {
     test_given_back_is_shown_once();
     test_joined_next_turn();
     test_a_tool_call_is_ended_not_the_turn();
+    test_claude_reads_it_when_the_call_has_ended();
     test_whose_call_it_is();
     test_a_stop_lifting_prompt_joins_up_to_ranked_replay();
     test_take_queue_exit_keeps_ranked_replay_first();

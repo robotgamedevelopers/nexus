@@ -93,7 +93,7 @@ public:
         });
         mgr_->set_admin_authority([](const std::string&) { return true; });
         mgr_->set_end_calls([this](const std::string&) {
-            if (!call_) return false;
+            if (!call_ || claude_) return false;     // Claude's goes on, as in v1
             if (fault_ == "leave-call") {
                 fault_fired_ = true;
                 return false;
@@ -119,7 +119,7 @@ public:
 
     // What the check is about happened: the queue joined under child agents that went on and, to a driver that takes a
     // message into its turn, written into it and given back, and asked while the open turn's prompt was not yet written; to the other, still to be joined over a missing login. A faulty walk: the fault fired.
-    bool fired() const { return fault_.empty() ? ended_call_ && joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ && taken_unsent_ : failed_joined_)
+    bool fired() const { return fault_.empty() ? (claude_ || ended_call_) && joined_ && kept_agents_ && (claude_ ? into_turn_ && given_back_ && taken_unsent_ : failed_joined_)
                                                : fault_fired_; }
 
     void write(const std::string& path) const {

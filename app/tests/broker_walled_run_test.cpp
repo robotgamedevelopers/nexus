@@ -1688,13 +1688,13 @@ void test_whose_calls_a_message_ends() {
     std::uint64_t turn = 3;
     engine::LiveCalls::Config cfg;
     cfg.open_turn = [&turn](const std::string&) { return turn; };
-    cfg.own = [](const std::string&, const std::string& call, std::uint64_t) { return call == "own"; };
+    cfg.own = [](const engine::LiveCalls::Call& call) { return call.request == "own"; };
     engine::LiveCalls live(jobs, cfg);
     std::map<std::string, std::string> said;
     std::vector<std::shared_ptr<engine::LiveCalls::Listed>> listed;
-    const auto put = [&](const std::string& name, const std::string& harness_call, bool child) {
+    const auto put = [&](const std::string& name, const std::string& request, bool child) {
         CallerContext c = caller_named("ada");
-        c.harness_call = harness_call;
+        c.request = request;
         c.is_child = child;
         listed.push_back(live.put(c));
         engine::AsyncJobSpec spec;
