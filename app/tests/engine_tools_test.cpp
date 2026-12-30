@@ -810,6 +810,7 @@ void test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok() {
         CHECK(eng.drivers().session(rsid)->open_turn == 0 && eng.drivers().session(rsid)->queue.size() == 1);
         const std::string requeued = rig.call(eng, rig.emma, "nexus_bus_status", {{"action", "delivery"}, {"id", id2}});
         CHECK(requeued.rfind("QUEUED at ", 0) == 0 && !has(requeued, "DELIVERED"));
+        std::fprintf(stderr, "DEBUG <%s>\n", rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}).c_str());
         CHECK(rig.call(eng, rig.rowan, "nexus_bus_status", {{"action", "pending"}}) == "Waiting 1\nNexus message from emma  rpc-refused");
         eng.close();
     }

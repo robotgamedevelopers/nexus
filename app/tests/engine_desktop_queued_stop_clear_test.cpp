@@ -142,8 +142,8 @@ void test_queued_stop_clear_and_reopen(const char* repo_root) {
                 }),
                 "turn 2 settled cleanly (4 committed entries)");
         require(outbox_row_count(server.store()) == 0u && sends == 2u &&
-                    stop_requests == 1u && host.spawned_specs().size() == 1u,
-                "exact dispatch counts with clean outbox and single live driver");
+                    stop_requests == 1u && host.spawned_specs().size() == 2u,
+                "exact dispatch counts with clean outbox and one fresh driver after the stop");
         desktop.verify_render_clean();
     }
 
