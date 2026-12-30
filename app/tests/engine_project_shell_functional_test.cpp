@@ -223,7 +223,7 @@ int stand_in_harness() {
             const JsonValue* params = msg.find("params");
             if (id == nullptr || params == nullptr) continue;
             const std::string answer = "{\"jsonrpc\":\"2.0\",\"id\":" + broker::dump_json(*id) + ",\"result\":";
-            if (method == "session/new" || method == "session/start" || method == "session/load") {
+            if (method == "session/new" || method == "session/start" || method == "session/load" || method == "session/resume") {
                 if (const JsonValue* s = server_of(*params); s != nullptr) server = *s;
                 send_line(1, answer + "{\"sessionId\":\"" + session + "\",\"session\":{\"sessionId\":\"" + session + "\"}}}");
             } else if (method == "session/prompt" || method == "turn/start") {
@@ -746,7 +746,6 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         CHECK(all_gone(rig, pids));
         CHECK(rig.eng->running_async_job_count() == 0);
     }
-    { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "after stop", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
     if (!rig.eng->drivers().session(rig.sid)->driver_alive) CHECK(rig.eng->drivers().start_driver(rig.sid).is_ok());
     CHECK(rig.prompt("go on"));
     CHECK(rig.until([&]() {
@@ -756,10 +755,8 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     if (rig.eng->drivers().session(rig.sid)->open_turn == 0) {
         a = rig.one("echo back");
         EXPECT(a, a.text == "Exit 0\nback\n");
-        { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "after echo", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
         const auto pids = start_hanging(rig, "left");
         const auto driver = rig.eng->drivers().session(rig.sid)->last_driver_pid;
-        { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "left", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
         CHECK(driver > 1);      // and nothing else is ever signalled: 0 and -1 are whole groups of processes
         if (driver > 1) {
             (void)::kill(static_cast<pid_t>(driver), SIGKILL);
