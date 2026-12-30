@@ -396,7 +396,13 @@ ResolvedTarget resolve_target(const BusState& state, std::string_view raw_to) {
     // 3. Configured local AI bare name (<ai> / nexus/<ai>).
     if (const auto* ai = find_ai(state, trimmed)) {
         if (ai->removed) {
-            res.error = Status::Refused("removed_ai", "AI '" + ai->name + "' was removed", "choose an active AI");
+            // v1 Hub::busSend's words (src/sync/hub.cpp:1708-1722).
+            res.error = prefixed
+                ? Status::Refused("removed_ai", "No nexus AI here is named " + ai->name + ".", "Check the name with nexus_bus_status who.")
+                : Status::Refused("removed_ai", ai->name + " is not an AI of this nexus and not in your message bus roster, so "
+                                                "nothing would read it.",
+                                  "Check the name with nexus_bus_status who; an AI outside nexus is reachable once it is "
+                                  "enabled in the fleet's nova-config.");
             return res;
         }
         res.ai_name = ai->name;

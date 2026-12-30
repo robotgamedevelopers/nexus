@@ -1020,7 +1020,11 @@ Status BusEngine::remove_ai(std::string name) {
             if (ascii_lower(m.to_ai) == ai_low &&
                 (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
                 m.stage = MessageStage::Returned;
-                m.hold_reason = "recipient AI '" + ai->name + "' removed";
+                // v1 Hub::returnedLine; what was never given to a turn was cut out of none.
+                m.hold_reason = ai->name + " is no longer an AI of this nexus" +
+                                (m.replay_order != 0 ? ", and a restart of nexus cut the turn this message was given in, so it "
+                                                       "may never have been read" : "") +
+                                ". It will not be given again; send it to another AI if it is still wanted.";
                 const auto* from = find_ai(st, m.from_ai);
                 if (from != nullptr && !from->removed && from != ai &&
                     (kinds_off_of(avail_, m.from_ai) & bit(NoteKind::AiRemoved)) == 0) {
@@ -1029,18 +1033,8 @@ Status BusEngine::remove_ai(std::string name) {
             }
         }
         st.continuing_sessions.erase(ai->ai_uid);
-        for (auto it = st.wakes.begin(); it != st.wakes.end();) {
-            if (ascii_lower(it->author_ai) == ai_low) {
-                it = st.wakes.erase(it);
-            } else if (ascii_lower(it->target_ai) == ai_low) {
-                push_nexus_notice(st, it->author_ai, "Timer cancelled: recipient removed",
-                                  "Scheduled wake " + it->id + " for " + ai->name + " was cancelled because " + ai->name + " was removed.",
-                                  now_ms, false);
-                it = st.wakes.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        // Its timed messages stay until they are due, as v1's do: one for an AI that is gone then is dropped and its author
+        // told (tick), and one of an AI put back before that is given.
         st.stopped.erase(ai_low);
         st.await_person.erase(ai_low);
         ai->removed = true;

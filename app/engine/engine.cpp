@@ -2533,6 +2533,19 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // One that is no longer in the person's list is no AI of this nexus: nothing is taken for it, and its senders are told
+        // of what waited. Only by files that were read whole: an AI that is not there is otherwise unknown, not gone.
+        if (loaded.files_present && !loaded.incomplete && !loaded.fell_back) {
+            for (const auto& ai : before_roster.ais) {
+                const bool listed = std::any_of(roster_ais_.begin(), roster_ais_.end(), [&ai](const std::string& name) {
+                    return bus::ascii_lower(name) == bus::ascii_lower(ai.name);
+                });
+                if (ai.removed || listed) continue;
+                if (const auto gone = bus_->remove_ai(ai.name); !gone.ok) {
+                    return Status{Code::os, 0, "A9 BusEngine::remove_ai failed: " + gone.message};
+                }
+            }
+        }
         // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
         std::set<std::string> added;
         for (const std::string& ai_name : roster_ais_) {
