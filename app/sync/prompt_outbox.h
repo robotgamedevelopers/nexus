@@ -148,6 +148,9 @@ struct SessionStatusRecord {
 // enqueue_seq): taken, queued or failed, what came of it was published before this said so (v1.0.80's nextAction). 0: none.
 [[nodiscard]] std::uint64_t read_prompts_applied(const WindowSync& win, std::uint64_t session_id);
 
+// The place of the last prompt or act that was put in the outbox, done or not. 0: none.
+[[nodiscard]] std::uint64_t last_outbox_place(const store::Store& store);
+
 // Crash-safe prompt outbox state machine:
 //   1. CommandHandler (inside ServerSync's atomic A2 tx): writes state = Queued.
 //   2. Drain step A (A2 tx BEFORE external submit_prompt): transitions Queued -> Dispatching.

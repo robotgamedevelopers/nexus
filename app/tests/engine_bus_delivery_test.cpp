@@ -317,9 +317,9 @@ void test_startup_credit_expiration() {
     std::filesystem::remove_all(dir, ec);
 }
 
-void test_window_prompt_turn(bool recover_uncertain) {
+void test_window_prompt_turn(bool recover_uncertain, bool restarted = false) {
     using namespace nexus::app;
-    const auto dir = make_temp_dir(recover_uncertain ? "nexus_engine_prompt_recovery" : "nexus_engine_window_prompt");
+    const auto dir = make_temp_dir(recover_uncertain ? restarted ? "nexus_engine_prompt_doubt" : "nexus_engine_prompt_recovery" : "nexus_engine_window_prompt");
     sync::MemoryChannelPair link;
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -389,7 +389,45 @@ void test_window_prompt_turn(bool recover_uncertain) {
         CHECK(snap && !transcript_contains(*snap, "unconfirmed A"));
         CHECK(snap && transcript_contains(*snap, "queued B"));
         CHECK(server.store().list(sync::kKindPromptOutbox, "p/").empty());
-        server.close();
+        const auto in_doubt = [&](engine::UnifiedServerEngine& on) {
+            const auto record = on.store().get(sync::kKindSessionStatus, "42");
+            sync::SessionStatusRecord said;
+            CHECK(record && sync::decode_session_status_record(record->value, said));
+            return said.uncertain_dispatch;
+        };
+        if (!restarted) {
+            // A command is no word that the AI has a prompt; the next prompt the person sends is, and the doubt goes.
+            CHECK(window.submit_session_prompt("42", "/info").is_ok());
+            pump();
+            CHECK(in_doubt(server));
+            CHECK(window.submit_session_prompt("42", "sent after it").is_ok());
+            pump();
+            const auto after = sync::read_replicated_session_status(*replica, std::uint64_t{42});
+            CHECK(after && !after->uncertain_dispatch && after->uncertain_request_id.empty() && after->error_code.empty());
+            CHECK(after && !after->has_terminal_error);
+            server.close();
+        } else {
+            // The same with a server between: the doubt is said again there, until the next prompt.
+            server.close();
+            sync::MemoryChannelPair second;
+            engine::UnifiedServerEngine again(cfg);
+            CHECK(again.open().ok());
+            CHECK(again.start_sync_channel(second.server_side()).ok());
+            engine::UnifiedWindowEngine next(cfg);
+            CHECK(next.open(&second.window_side()).ok());
+            const auto pump_again = [&] {
+                for (int i = 0; i < 8; ++i) {
+                    again.pump_sync();
+                    CHECK(next.window_sync()->tick().is_ok());
+                }
+            };
+            pump_again();
+            CHECK(in_doubt(again));
+            CHECK(next.submit_session_prompt("42", "sent after the restart").is_ok());
+            pump_again();
+            CHECK(!in_doubt(again));
+            again.close();
+        }
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
         return;
@@ -782,6 +820,7 @@ int main() {
     test_live_and_offline_bus_delivery();
     test_startup_credit_expiration();
     test_window_prompt_turn(true);
+    test_window_prompt_turn(true, true);
     test_window_prompt_turn(false);
     test_local_roster_window_policy(false);
     test_cold_window_prompt_receipt();

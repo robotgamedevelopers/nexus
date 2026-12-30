@@ -745,6 +745,10 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
                                  const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
+    // A delivery in doubt is said until a prompt the person sent after it was said is taken: by session, the outbox's last
+    // place when it was; for one said by a server before this one, the last place at this one's first look.
+    std::map<std::string, std::uint64_t> doubt_said_at_;
+    std::optional<std::uint64_t> place_before_;
     bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
