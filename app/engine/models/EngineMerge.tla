@@ -70,6 +70,7 @@ Init ==
 \* record steps, and the give-back counts stay exact.
 Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
+    /\ IF phase = "summarizing" /\ i = new THEN held < MaxHeld ELSE TRUE
     /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED <<queued, gave, after>>
        ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1]
             /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1] ELSE UNCHANGED after
