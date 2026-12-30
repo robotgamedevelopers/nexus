@@ -139,13 +139,16 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
     const auto loaded = host.load_modules(modules);
     if (!loaded.ok) throw std::runtime_error("the views do not load: " + loaded.error);
 
-    // The values v1 took, by setting, in the order they were asked.
+    // The values v1 took, by setting, in the order they were asked: this part's alone. The others' are not checked here.
     std::vector<std::pair<std::string, std::vector<std::string>>> settings;
+    std::map<std::string, std::size_t> number;
     std::ifstream in(repo + "/tests/fixtures/v1-parity/window-settings/answers.tsv");
     for (std::string line; std::getline(in, line);) {
         const auto a = line.find('\t'), b = line.rfind('\t');
         if (line.substr(b + 1) != "ok") continue;
-        const std::string key = line.substr(0, a), layer = layer_of(key, line.substr(a + 1, b - a - 1));
+        const std::string key = line.substr(0, a);
+        if (number.emplace(key, number.size()).first->second % step != first) continue;
+        const std::string layer = layer_of(key, line.substr(a + 1, b - a - 1));
         if (!taken(host, layer, key.substr(1, key.size() - 2)).empty()) continue;
         auto at = std::find_if(settings.begin(), settings.end(), [&](const auto& s) { return s.first == key; });
         if (at == settings.end()) at = settings.insert(settings.end(), {key, {}});
@@ -163,9 +166,9 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
         return at != before.end() ? at->second : before.emplace(name + layer, ask(name, layer)).first->second;
     };
     std::size_t failures = 0, asked = 0, live = 0;
-    for (std::size_t i = first; i < settings.size(); i += step) {
-        const std::string& key = settings[i].first;
-        const auto& layers = settings[i].second;
+    for (const auto& setting : settings) {
+        const std::string& key = setting.first;
+        const auto& layers = setting.second;
         const std::string name_of = key.substr(1, key.size() - 2);
         const auto with = kBeside.find(name_of);
         const std::string other = with != kBeside.end() ? with->second : "{}";
@@ -218,7 +221,9 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
         }
     }
     // window_keys, action by action: one that a press runs can be bound, and one that none does is refused by its name.
-    for (const auto& action : list_of(answer(host, "probe.star", "action_names", "[]"))) {
+    const auto actions = list_of(answer(host, "probe.star", "action_names", "[]"));
+    for (std::size_t i = first; i < actions.size(); i += step) {
+        const auto& action = actions[i];
         const bool acts = answer(host, "probe.star", "action_acts", "[" + json_escape(action) + "]") == "true";
         for (const std::string& asked_as : {std::string("[\"window_keys\",{\"Command+J\":") + json_escape(action) + "}]",
                                            "[\"window_keys.Command+J\"," + json_escape(action) + "]"}) {
@@ -230,7 +235,8 @@ int applies(const std::string& repo, std::size_t first, std::size_t step) {
                          asked_as.c_str(), said.c_str());
         }
     }
-    std::printf("%zu settings asked, %zu change something, %zu failed\n", asked, live, failures);
+    std::printf("%zu settings asked, %zu change something, %zu actions, %zu failed\n", asked, live,
+                (actions.size() + step - 1 - first) / step, failures);
     return asked != 0 && failures == 0 ? 0 : 1;
 }
 
