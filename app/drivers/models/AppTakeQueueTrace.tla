@@ -9,7 +9,7 @@
    code that stops a turn under its child agents. *)
 EXTENDS Naturals, Sequences, TLC, AppTakeQueueTraceData
 
-VARIABLES s, ids, mine, dropped, written, killed, asked, split, i
+VARIABLES s, ids, mine, dropped, written, killed, asked, waited, split, i
 
 M == INSTANCE AppTakeQueue WITH Prompts <- TracePrompts, MaxExits <- TraceMaxExits, MaxAgents <- TraceMaxAgents,
                                 Fault <- "none"
@@ -25,6 +25,8 @@ Step(r) ==
       [] r.op = "slate"  -> M!Slate
       [] r.op = "agent+" -> M!AgentStarts
       [] r.op = "agent-" -> M!AgentEnds
+      [] r.op = "call+"  -> M!CallStarts
+      [] r.op = "call-"  -> M!CallEnds
       [] r.op = "done"   -> M!Done
       [] r.op = "own+"   -> M!OwnBegins
       [] r.op = "own-"   -> M!OwnEnds
@@ -36,10 +38,10 @@ Step(r) ==
 
 Is(x, r) ==
     /\ x.phase = r.phase /\ x.turn = r.turn /\ x.join = r.join /\ x.held = r.held
-    /\ x.agents = r.agents /\ x.into = r.into /\ x.unsent = r.unsent
+    /\ x.agents = r.agents /\ x.into = r.into /\ x.unsent = r.unsent /\ x.call = r.call
     /\ [k \in 1..Len(x.q) |-> [ids |-> x.q[k].ids, peer |-> x.q[k].peer]] = r.q
 
-traceVars == <<s, ids, mine, dropped, written, killed, asked, split, i>>
+traceVars == <<s, ids, mine, dropped, written, killed, asked, waited, split, i>>
 TraceInit == M!Init /\ s.steers = TraceSteers /\ i = 1
 TraceNext == i <= Len(Trace) /\ Step(Trace[i]) /\ Is(s', Trace[i]) /\ i' = i + 1
 End == i = Len(Trace) + 1 /\ UNCHANGED traceVars
@@ -52,6 +54,8 @@ TracePeersOnce == M!PeersOnce
 TraceIntoOpenTurn == M!IntoOpenTurn
 TraceUnsentIsOpen == M!UnsentIsOpen
 TraceKeepsAgents == M!KeepsAgents
+TraceEndsCall == M!EndsCall
+TraceCallInTurn == M!CallInTurn
 TraceJoinTakesAll == M!JoinTakesAll
 TraceJoinOnlyIfAsked == M!JoinOnlyIfAsked
 TraceNeverStuck == M!NeverStuck

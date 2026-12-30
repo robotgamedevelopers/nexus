@@ -4,7 +4,7 @@ EXTENDS EngineAsyncJobs, EngineAsyncJobsTraceData, TLC
 VARIABLE cursor
 allVars == <<cursor, vars>>
 
-Step(r) ==
+PlainStep(r) ==
     CASE r.op = "open_conn"       -> OpenConnection(r.conn)
       [] r.op = "close_conn"      -> CloseConnection(r.conn)
       [] r.op = "submit"          -> Submit(r.ai, r.conn)
@@ -20,6 +20,10 @@ Step(r) ==
       [] r.op = "drain_check"     -> RequestDrain
       [] r.op = "engine_close"    -> EngineClose
       [] OTHER                    -> FALSE
+Step(r) ==
+    CASE r.op = "submit_step" -> SubmitStep(r.ai, r.conn)
+      [] r.op = "cancel_step" -> CancelStep(r.job)
+      [] OTHER                -> PlainStep(r) /\ UNCHANGED follows
 
 TraceInit == Init /\ cursor = 1
 
