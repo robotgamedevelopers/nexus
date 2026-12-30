@@ -311,7 +311,7 @@ def copy_damaged():
             for late in (False, True):      # damaged before `back` begins, or once it has looked and ended v2
                 with switch() as (run, launchd, item):
                     said(lambda: run.start(None))
-                    kept = Path(run.work) / "login-item.plist"
+                    kept, v2s = Path(run.work) / "login-item.plist", run.v2s()
 
                     def damage():
                         kept.unlink()
@@ -323,7 +323,7 @@ def copy_damaged():
                     else:
                         damage()
                     stopped(run.back, "not there any more" if bytes_ is None else "damaged", "`back --accept no-login-item`")
-                    assert launchd.v1 == 0 and run.settle() == "replaced" and run.s["done"] and item.read_bytes() == run.v2s()
+                    assert launchd.v1 == 0 and run.settle() == "replaced" and run.s["done"] and item.read_bytes() == v2s
                     assert late or launchd.app == "launchd", "v2 was ended for it"
                     run.s = json.loads(Path(run.at).read_text())
                     run.end_v2 = lambda: launchd.ends(0)
