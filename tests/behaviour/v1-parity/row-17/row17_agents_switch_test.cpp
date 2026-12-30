@@ -238,6 +238,22 @@ void switch_case(const JsonValue& c, const std::string& prompt) {
 
 int main() {
     v1p::card("v1_parity_row17");
+    // /agents and the post-switch go on are not v1s (row 2.11).
+    v1p::expected_fail({
+        {"agents/nothing_at_work", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/mixed_models_and_efforts", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/no_effort_reported_ties_by_name", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/own_turn_only", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/short_model_names", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/effort_order_and_unlisted_level", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/markdown_escaped_model_name", "slash-agents and the post-switch go on are not v1s"},
+        {"agents/children_past_reported_models", "slash-agents and the post-switch go on are not v1s"},
+        {"switch/idle_switch_tells_ai_to_go_on", "slash-agents and the post-switch go on are not v1s"},
+        {"switch/switch_into_open_turn_sends_nothing", "slash-agents and the post-switch go on are not v1s"},
+        {"switch/two_switches_while_idle_send_one", "slash-agents and the post-switch go on are not v1s"},
+        {"switch/same_account_is_no_switch", "slash-agents and the post-switch go on are not v1s"},
+        {"switch/model_change_is_no_switch", "slash-agents and the post-switch go on are not v1s"},
+    });
     const JsonValue agents = load_fixture("agents-cases.json");
     for (const JsonValue& c : array_of(agents, "cases")) {
         if (bool_of(c, "v2_drivable")) agents_case(c);
