@@ -228,6 +228,33 @@ int main(int argc, char** argv) {
     return 0;
 #else
     v1p::card("v1_parity_ws_tools_test");
+    // nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers (rows 1.5, 1.7).
+    v1p::expected_fail({
+        {"tk-plan-health", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-plan-fails", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-plan-unknown-play", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-check-fleet", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-check-fleet-named", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-check-sandbox", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-probe-sandbox-fails", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-probe-fleet", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"tk-check-sandbox-named", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-take", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-help-cold", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-unseen-line", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-hook-in-first-worker", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-coordinator-verb-from-worker-row", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-hook-in-first-coordinator", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-work-board-no-fix", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-refusal-for-another-ai", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-hook-verb-no-fix", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-exit-status-passes", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-brief-outside", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-brief-tilde", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-as-refused", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-as-eq-refused", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+        {"sp-as-single-dash-refused", "nexus_sprint, nexus_tools and go-cache-clean are not v1s helpers"},
+    });
     {
     const fs::path cases_path = argc > 1 ? fs::path(argv[1]) : fs::path(NEXUS_V1_PARITY_WS_TOOLS_CASES);
     const fs::path fixture = cases_path.parent_path();
