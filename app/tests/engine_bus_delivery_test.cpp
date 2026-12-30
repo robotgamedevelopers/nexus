@@ -317,9 +317,9 @@ void test_startup_credit_expiration() {
     std::filesystem::remove_all(dir, ec);
 }
 
-void test_window_prompt_turn(bool recover_uncertain, bool restarted = false) {
+void test_window_prompt_turn(bool recover_uncertain, bool between = false) {
     using namespace nexus::app;
-    const auto dir = make_temp_dir(recover_uncertain ? restarted ? "nexus_engine_prompt_doubt" : "nexus_engine_prompt_recovery" : "nexus_engine_window_prompt");
+    const auto dir = make_temp_dir(recover_uncertain ? between ? "nexus_engine_prompt_doubt" : "nexus_engine_prompt_recovery" : "nexus_engine_window_prompt");
     sync::MemoryChannelPair link;
     drivers::MockProcessHost host;
     engine::EngineConfig cfg;
@@ -395,7 +395,7 @@ void test_window_prompt_turn(bool recover_uncertain, bool restarted = false) {
             CHECK(record && sync::decode_session_status_record(record->value, said));
             return said.uncertain_dispatch;
         };
-        if (!restarted) {
+        if (!between) {
             // A command is no word that the AI has a prompt; the next prompt the person sends is, and the doubt goes.
             CHECK(window.submit_session_prompt("42", "/info").is_ok());
             pump();
