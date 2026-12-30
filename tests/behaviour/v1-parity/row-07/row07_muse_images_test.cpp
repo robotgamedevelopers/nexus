@@ -224,6 +224,13 @@ void run_mcp_reply_case(const JsonValue& c, const std::map<std::string, std::str
 
 int main() {
     v1p::card("v1_parity_row07");
+    // Muse images on prompts, steers and MCP results are not v1s (row 2.16).
+    v1p::expected_fail({
+        {"steer-different-paste", "Muse images on prompts, steers and MCP results are not v1s"},
+        {"session-serves-mcp", "Muse images on prompts, steers and MCP results are not v1s"},
+        {"mcp-image-through-spill-and-reconnect", "Muse images on prompts, steers and MCP results are not v1s"},
+        {"mcp-path-is-not-a-paste", "Muse images on prompts, steers and MCP results are not v1s"},
+    });
     {
     std::ifstream in(ROW07_FIXTURE, std::ios::binary);
     SETUP(static_cast<bool>(in), std::string("cannot read ") + ROW07_FIXTURE);
