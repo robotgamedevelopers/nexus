@@ -264,8 +264,9 @@ def sites(name, text):
     for m in CALLS.finditer(text):
         of = next((f for x, y, f in reversed(inside) if x <= m.start() < y), None)
         i = where.get(m.end() - 1)
-        if readers or i is None:
-            continue
+        begins = i is not None and next(k for k in range(i, -1, -1) if toks[k][1] == m.start())
+        if readers or i is None or (re.match(r"\w", toks[begins - 1][0]) and toks[begins - 1][0] != "return"):
+            continue  # its declaration, not a call
         end = toks[shut(toks, i)][2]
         puts += [(m.start(), "nxm::call<%d>([&]() { return " % site(m.start(), of or "", "put", "d"), 2), (end, "; })", -1)]
     for m in list(FIELDS.finditer(text)) + list(TYPES.finditer(text)):
