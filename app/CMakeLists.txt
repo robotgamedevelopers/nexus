@@ -403,6 +403,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/protected_paths.cpp
         engine/shell_setup.h
         engine/shell_setup.cpp
+        engine/login_item.h
+        engine/login_item.cpp
         engine/composer_checkpoint.h
         engine/roster_selection.h
         engine/tab_layout.h

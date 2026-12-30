@@ -8,7 +8,6 @@
 #include "app/engine/server_path.h"
 #include "app/engine/shell_setup.h"
 #include "app/engine/system_notices.h"
-#include "app/engine/walled_runner.h"
 #include "app/runtime/loader.h"
 #include "app/window_audio/ui_audio_output.h"
 #include "core/rescue/rescue.h"
@@ -271,29 +270,9 @@ bool login_item_is_this(const std::filesystem::path& home) {
     NSArray* words = item[@"ProgramArguments"];
     NSString* self = [NSBundle mainBundle].executablePath;
     if (self == nil || ![again isKindOfClass:NSDictionary.class] || ![again[@"SuccessfulExit"] isEqual:@NO] ||
-        ![words isKindOfClass:NSArray.class] || words.count != 1 || ![words[0] isKindOfClass:NSString.class]) return false;
+        ![words isKindOfClass:NSArray.class] || words.count != 1 || ![words[0] isKindOfClass:NSString.class] || [words[0] length] == 0) return false;
     std::error_code error;
     return std::filesystem::equivalent([words[0] fileSystemRepresentation], self.fileSystemRepresentation, error) && !error;
-}
-
-// False: launchd does not have it (it is turned off, or was not loaded since the login), or did not answer.
-bool launchd_opens_it() {
-    constexpr int kAskMs = 10000;
-    ae::WalledPreparedSpawn run;
-    run.unwalled = true;
-    run.argv = {"/bin/launchctl", "kickstart", "gui/" + std::to_string(::getuid()) + "/" + ae::kLoginItem};
-    run.base_environment = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin"};
-    run.working_directory = "/";
-    const auto start = std::chrono::steady_clock::now();
-    ae::WalledBackendCallbacks with;
-    with.now_ms = [start] {
-        return 1ULL + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                          std::chrono::steady_clock::now() - start).count());
-    };
-    const std::atomic<bool> never{false};
-    ae::WalledBackendOutcome out;
-    const auto status = ae::make_os_walled_process_backend()->execute(run, {}, kAskMs, never, with, out);
-    return status.ok() && out.launched && !out.timed_out && !out.signaled && out.exit_code == 0;
 }
 
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
@@ -554,7 +533,7 @@ int main(int argc, char** argv) {
             char answer = 0;
             auto status = claim_state(cfg.state_dir, !hands_over, claim, answer);
             if (hands_over && status.ok() && !asked_to_end) {
-                if (launchd_opens_it()) return 0;
+                if (login_item_opened()) return 0;
                 status = claim_state(cfg.state_dir, true, claim, answer);
             }
             if (asked_to_end) return 0;

@@ -21,4 +21,8 @@ inline bool opened_by_login_item(const char* service) {
 // seconds, with the same notice each time.
 inline int refused_exit(int status, bool by_login_item) { return by_login_item ? 0 : status; }
 
+// Has launchd start it now, unless it runs. False: launchd does not have it (it is turned off, or was not loaded since the
+// login), or did not answer in ten seconds.
+bool login_item_opened();
+
 }  // namespace nexus::app::engine
