@@ -217,6 +217,46 @@ void check_case(const JsonValue& c) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_session_name");
+    // name and show sessions are not v1s (row 1.6).
+    static const char kWhy[] = "name and show sessions are not v1s";
+    const std::map<std::string, std::string> kExpectedFail = {
+        {"surface", kWhy},
+        {"show-all", kWhy},
+        {"show-one-ai", kWhy},
+        {"show-own-ai", kWhy},
+        {"show-after", kWhy},
+        {"show-after-with-name", kWhy},
+        {"show-after-past-end", kWhy},
+        {"show-ai-without-tabs", kWhy},
+        {"show-unknown-ai", kWhy},
+        {"show-not-nexus-ai", kWhy},
+        {"show-bad-name", kWhy},
+        {"show-bad-after", kWhy},
+        {"show-empty-after", kWhy},
+        {"show-long-after", kWhy},
+        {"show-extra-key", kWhy},
+        {"after-on-other-action", kWhy},
+        {"after-on-name", kWhy},
+        {"page-first", kWhy},
+        {"page-second", kWhy},
+        {"page-exactly-32", kWhy},
+        {"page-walk", kWhy},
+        {"name-lowercase", kWhy},
+        {"name-first-line-trimmed", kWhy},
+        {"name-cut-48", kWhy},
+        {"name-exactly-48", kWhy},
+        {"name-cut-utf8", kWhy},
+        {"name-ascii-only-lowered", kWhy},
+        {"name-inner-tab", kWhy},
+        {"name-clear-refused", kWhy},
+        {"name-renamed", kWhy},
+        {"name-blank", kWhy},
+        {"name-missing-text", kWhy},
+        {"name-extra-key", kWhy},
+        {"name-1024", kWhy},
+        {"name-1025", kWhy},
+    };
+    v1p::expected_fail(kExpectedFail);
 #if defined(NEXUS_V1_PARITY_FIXTURE)
     std::string path = NEXUS_V1_PARITY_FIXTURE;
 #else
