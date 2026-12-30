@@ -700,6 +700,41 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             back_on_v1()
             print("ok   a damaged log of v1's: v1 is not ended for it, and back goes past it", flush=True)
 
+        def secret_names():
+            """The secrets v1's credentials.json names: one the import would lose, or a store that does not open, stops it with v1 up; one
+            v1 has not either is only said."""
+            names, key = root / "v1/nexus-config/credentials.json", root / "home/.config/nova-secrets/nexus-server.key"
+            as_it_was = names.read_bytes() if names.exists() else None
+            names.write_text(json.dumps({"logins": {"team": {"account": "team", "secret": "LOST_TOKEN"}}, "default": {"github": "team"}}))
+            names.chmod(0o600)
+            store = root / "home/.config/nova-secrets"
+            seats = sorted(p for p in store.glob("*.key") if p.name != "recovery.key") if store.is_dir() else []
+            assert seats, "the made-up login has no store"
+            good = seats[0].read_text()
+            seats[0].write_text(good.replace("AGE-SECRET-KEY-", "AGE-NO-KEY-"))
+            result = switch("go")
+            stops(result, "secret-names: ", "does not open")
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            seats[0].write_text(good)
+            # The import's own word that one is lost, which no made-up store brings about.
+            engine = root / "bin/nexus-engine"
+            real = engine.with_name("engine-of-the-test")
+            engine.rename(real)
+            engine.write_text(f'#!/bin/sh\ncase " $* " in *" --check-names "*) echo "import: secrets: ... v1 has: LOST_TOKEN for alder" >&2; exit 1;; esac\nexec "{real}" "$@"\n')
+            engine.chmod(0o755)
+            result = switch("go")
+            stops(result, "secret-names: ", "LOST_TOKEN for alder")
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            engine.unlink()
+            real.rename(engine)
+            right(switch("go"), "SWITCHED", "names LOST_TOKEN for ", "v1 already refuses what needs it")
+            right(switch("back"), "BACK on v1")
+            if as_it_was is None:
+                names.unlink()
+            else:
+                names.write_bytes(as_it_was)
+            print("ok   the secrets credentials.json names: looked for before v1 is ended", flush=True)
+
         def rename_refused():
             """The system refuses one of the two renames that put v1's app back: no copy is made instead, and back again goes on."""
             refuse = root / "refuse.py"
@@ -856,7 +891,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
 
         every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
                                                      again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused,
-                                                     log_damaged, memories, restore_homes)}
+                                                     log_damaged, memories, restore_homes, secret_names)}
         cases = [every[name] for name in names or every]
         way(root, "start", [])
         way(root, "open", [str(installed)])

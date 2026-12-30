@@ -600,6 +600,21 @@ std::unique_ptr<ImportKind> make_identities_kind();
 // the checksum is over their seats and names alone.
 std::unique_ptr<ImportKind> make_secrets_kind();
 
+// A name nexus-config/credentials.json gives an AI's calls: the AI, what names it ("GitHub login team"), the seat of v2's vault
+// that is to have it, and whether a store v1's server reads has it.
+struct CredentialName {
+    std::string ai, what, name, seat;
+    bool in_v1 = false;
+};
+// Whether the vault has each: one v1 has and the vault has not is refused, by its name and its AIs. One v1 has not either is a line
+// in `notices`. By names alone; a text that may be a secret put in a name's place is not repeated.
+[[nodiscard]] Status credential_names_there(const std::vector<CredentialName>& names,
+                                            const std::function<bool(const std::string& seat, const std::string& name)>& held,
+                                            std::vector<std::string>& notices);
+// The same of what an import would put there, before there is one: v1 may run, and nothing is written. Refused too when a store
+// of v1's does not open, as the import would be.
+[[nodiscard]] Status check_secret_names(const std::string& v1_dir, const std::string& home_dir, std::vector<std::string>& notices);
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 

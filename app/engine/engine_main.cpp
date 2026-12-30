@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
     std::string import_home;
     std::string import_mas_owner, import_workspace_org, import_profile;
     bool check_homes = false;
+    bool check_names = false;
     bool release_v1 = false;
     std::string server_unit_path;
     std::string macos_plist_path;
@@ -141,6 +142,7 @@ int main(int argc, char** argv) {
         else if (arg == "--profile") import_profile = next_val();
         else if (arg == "--release-v1") release_v1 = true;
         else if (arg == "--check-homes") check_homes = true;
+        else if (arg == "--check-names") check_names = true;
         else if (arg == "--server-unit") server_unit_path = next_val();
         else if (arg == "--macos-plist") macos_plist_path = next_val();
         else if (arg == "--service-ctl") service_ctl_bin = next_val();
@@ -340,6 +342,23 @@ int main(int argc, char** argv) {
     // The side-by-side import (app/migration/importer.h): reads a v1 server directory, writes a new v2 state directory,
     // and touches nothing else. One line per kind: its name, how many, and the checksum the receipt keeps.
     if (mode == "import") {
+        // Before v1 is ended: whether its stores have, and an import would carry, each secret its credentials.json names.
+        if (check_names) {
+            if (import_from.empty() || import_home.empty()) {
+                std::fprintf(stderr, "nexus-engine import --check-names: --from <v1 server dir> and --home <the home of v1's login> required\n");
+                return 2;
+            }
+            std::vector<std::string> lines;
+            const auto st = nexus::app::migration::check_secret_names(import_from, import_home, lines);
+            for (const auto& line : lines) std::printf("notice secrets: %s\n", line.c_str());
+            if (!st.ok()) {
+                std::fprintf(stderr, "nexus-engine import --check-names %s: %s%s%s\n", nexus::app::migration::status_code_name(st.code),
+                             st.message.c_str(), st.fix.empty() ? "" : "; ", st.fix.c_str());
+                return 1;
+            }
+            std::printf("nexus-engine import --check-names ok\n");
+            return 0;
+        }
         if (import_from.empty() || import_to.empty()) {
             std::fprintf(stderr, "nexus-engine import: --from <v1 server dir> and --to <new v2 state dir> required "
                                  "(with --release-v1: --to is the imported state dir); at the switch also --home <the home "

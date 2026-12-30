@@ -565,6 +565,20 @@ class Run:
             say("  v1's " + line)
         return r.stdout
 
+    def names_fault(self):
+        """What is wrong with the secrets v1's credentials.json names, or None: each is to be in the vault for the AI that uses it. One
+        v1 has not either is said and stops nothing. By names alone."""
+        try:
+            said = self.tool("nexus-engine", "import", "--check-names", "--from", self.v1, "--home", self.home)
+        except Stop as e:
+            return str(e)
+        lines = [l[len("notice secrets: "):] for l in said.splitlines() if l.startswith("notice secrets: ")]
+        if lines and self.rehearsal:
+            say("  %d names of secrets are not in the made-up stores of this copy: look at v1 itself for them" % len(lines))
+        for l in () if self.rehearsal else lines:
+            say("  notice: " + l)
+        return None
+
     def log_fault(self):
         """What is wrong with v1's store/log, or None. v1 may write meanwhile: looked at again when its snapshot is another by then."""
         try:
@@ -821,6 +835,10 @@ class Run:
         if why:
             found["store-log"] = why + (". v1 has all of it while it runs, and may lose some when it starts again: leave it running, and look "
                                         "at this first" if looking and locked(self.v1 + "/store") else ". v1 itself, started again, keeps what it cannot use in store/log.cut.*")
+        if "programs" not in found:
+            why = self.names_fault()
+            if why:
+                found["secret-names"] = why
         left = self.left_over() if looking else []
         if left:
             found["left-over"] = "pids %s name v1's directory and are not its server's: they would be left when it stops, and hold up the switch. Look " \

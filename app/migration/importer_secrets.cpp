@@ -93,8 +93,9 @@ std::string short_host_name() {
 }
 
 // One nova-secrets home (its key, its seat's two files) opened: the two files' names together, as exec sees them.
+// `too_long`: the names that are there with a value too long to carry.
 Status open_store(V1Source& in, const std::string& dir, const std::string& seat, Values& out,
-                  std::vector<std::string>& notices) {
+                  std::vector<std::string>& notices, std::set<std::string>* too_long = nullptr) {
     out.clear();
     const std::string key_rel = dir + "/" + seat + ".key";
     vlt::SecretBytes key;
@@ -118,6 +119,7 @@ Status open_store(V1Source& in, const std::string& dir, const std::string& seat,
         if (!opened.ok()) return Status::Refused("import: secrets: " + rel + " does not open: " + opened.message);
         for (auto& [name, value] : got) {
             const bool fits = !value.empty() && value.size() <= 65536;  // v1's exec refuses an empty one
+            if (!fits && !value.empty() && too_long != nullptr) too_long->insert(name);
             if (!fits || !out.emplace(name, std::move(value)).second) {
                 notices.push_back(rel + ": " + name + (fits ? " is in the seat's own file too: that one is carried"
                                                             : " is empty or over 64 KiB: not carried"));
@@ -130,6 +132,10 @@ Status open_store(V1Source& in, const std::string& dir, const std::string& seat,
 
 class SecretsKind final : public ImportKind {
 public:
+    // `names_only`: read() as far as what credentials.json names, with v1 running or not.
+    explicit SecretsKind(bool names_only = false) : names_only_(names_only) {}
+    const std::vector<std::string>& name_notices() const noexcept { return name_notices_; }
+
     std::string_view name() const noexcept override { return kKind; }
 
     Status read(V1Source& v1) override {
@@ -142,7 +148,10 @@ public:
         has_server_key_ = false;
         kept_from_.clear();
         notices_.clear();
-        if (!v1.stopped()) {
+        name_notices_.clear();
+        names_.clear();
+        too_long_.clear();
+        if (!v1.stopped() && !names_only_) {
             notices_.push_back("v1 is running (or cannot be confirmed stopped), so no secret and no sign-in is carried: they "
                                "move at the switch");
             return Status::Ok();
@@ -155,14 +164,26 @@ public:
             return Status::Ok();
         }
         for (const V1Ai& ai : reg.ais) ais_.emplace_back(ai.name, ai.admin);
-        if (const Status st = read_owner(v1); !st.ok()) return st;
-        // In this order: of two values for one name in a seat, the first stays.
-        if (const Status st = read_claude(v1, reg); !st.ok()) return st;
+        if (!names_only_) {
+            if (const Status st = read_owner(v1); !st.ok()) return st;
+            // In this order: of two values for one name in a seat, the first stays.
+            if (const Status st = read_claude(v1, reg); !st.ok()) return st;
+        }
         if (const Status st = read_login_store(v1, reg); !st.ok()) return st;
         if (const Status st = read_services(v1); !st.ok()) return st;
         if (const Status st = read_vaults(v1, reg); !st.ok()) return st;
         machine_.clear();
         server_.clear();
+        const Status there = credential_names_there(names_, [&](const std::string& seat, const std::string& name) {
+            const auto s = seats_.find(seat);
+            return s != seats_.end() && s->second.count(name) != 0;
+        }, name_notices_);
+        if (!there.ok()) return there;
+        if (names_only_) {
+            seats_.clear();
+            return Status::Ok();
+        }
+        notices_.insert(notices_.end(), name_notices_.begin(), name_notices_.end());
         return check_writable(v1);
     }
 
@@ -192,6 +213,7 @@ public:
         for (const auto& [ai, admin] : ais_) {
             if (const auto cs = seat(ai, admin, false); !cs.ok()) return failed("the seat of " + ai, cs);
         }
+        std::set<std::pair<std::string, std::string>> read_back;
         for (auto& [who, values] : seats_) {
             for (const auto& [name, value] : values) {
                 if (const auto as = store.accept_secret(who, name, value, keys.at(who)); !as.ok()) {
@@ -210,8 +232,16 @@ public:
                 if (it == back.secrets.end() || !same(it->second, value)) {
                     return Status::IoError("import: secrets: " + name + " in the seat of " + who + " did not read back as written");
                 }
+                read_back.insert({who, name});
             }
             values.clear();
+        }
+        std::vector<std::string> said;  // in read()
+        if (const Status st = credential_names_there(names_, [&](const std::string& seat, const std::string& name) {
+                return read_back.count({seat, name}) != 0;
+            }, said);
+            !st.ok()) {
+            return st;
         }
         tally_.sha256 = sha256_hex_str(summed);
         return v2.still_pinned();
@@ -321,10 +351,10 @@ private:
             for (const std::string& other : seats) {
                 if (other != mine) notices_.push_back("the login's key of the seat " + other + " is not this machine's: not used");
             }
-            if (const Status st = open_store(*v1.home(), kLoginDir, mine, machine_, notices_); !st.ok()) return st;
+            if (const Status st = open_store(*v1.home(), kLoginDir, mine, machine_, notices_, &too_long_); !st.ok()) return st;
         }
         if (has_own) {
-            if (const Status st = open_store(*v1.home(), kLoginDir, kV1ServerSeat, server_, notices_); !st.ok()) return st;
+            if (const Status st = open_store(*v1.home(), kLoginDir, kV1ServerSeat, server_, notices_, &too_long_); !st.ok()) return st;
         }
         const std::string first = "the login's store", second = first + "'s seat " + kV1ServerSeat;
         bool any = false;
@@ -362,8 +392,9 @@ private:
             notices_.push_back("nexus-config/credentials.json does not parse, so no AI is given its bot, mailbox or account");
             return Status::Ok();
         }
-        if (ais == nullptr) return Status::Ok();
         const auto text_of = [](const JsonValue* v) { return v != nullptr && v->is_string() ? v->s : std::string(); };
+        read_logins(doc, ais);
+        if (ais == nullptr) return Status::Ok();
         for (const auto& [ai, entry] : ais->obj) {
             const std::string& who = ai;
             if (std::none_of(ais_.begin(), ais_.end(), [&](const auto& a) { return a.first == who; })) continue;
@@ -379,6 +410,9 @@ private:
                 // repeated: it may be the secret itself, put in the wrong field.
                 const Values& from = !has_server_key_ && std::string_view(service) == "discord" ? machine_ : server_;
                 const auto at = from.find(secret);
+                const bool long_one = secret.rfind(prefix, 0) == 0 && at == from.end() && too_long_.count(secret) != 0;
+                if (long_one || (secret.rfind(prefix, 0) == 0 && at != from.end())) names_.push_back({who, std::string("its ") + service + " entry", secret, who, true});
+                if (long_one) continue;
                 if (secret.rfind(prefix, 0) != 0 || at == from.end()) {
                     notices_.push_back(who + "'s " + service + " entry names no secret of that kind (" + prefix +
                                        "...) in the seat v1's server reads of the login's store: not carried");
@@ -390,6 +424,30 @@ private:
             }
         }
         return Status::Ok();
+    }
+
+    // The secrets of the GitHub login and the ssh identities each AI has: its own entry's, or the default's (v1.0.80
+    // policy/rules/server/credentials.star). v2's server reads them in its own seat (app/broker/ssh_github.cpp).
+    void read_logins(const JsonValue& doc, const JsonValue* ais) {
+        const auto under = [](const JsonValue* at, const std::string& key) { return at != nullptr && at->is_object() ? at->find(key) : nullptr; };
+        const JsonValue* defaults = doc.find("default");
+        for (const auto& [ai, admin] : ais_) {
+            const JsonValue* own = under(ais, ai);
+            const auto names = [&, &ai = ai](const char* table, const char* what, const JsonValue* entry) {
+                if (entry == nullptr || !entry->is_string()) return;
+                const JsonValue* secret = under(under(doc.find(table), entry->s), "secret");
+                const std::string name = secret != nullptr && secret->is_string() ? secret->s : std::string();
+                names_.push_back({ai, what + (" " + entry->s), name, kServerSeat,
+                                  machine_.count(name) + server_.count(name) + too_long_.count(name) != 0});
+            };
+            const JsonValue* login = under(own, "github");
+            names("logins", "GitHub login", login != nullptr ? login : under(defaults, "github"));
+            for (const JsonValue* entry : {own, defaults}) {
+                const JsonValue* identities = under(entry, "ssh");
+                if (identities == nullptr || !identities->is_array()) continue;
+                for (const JsonValue& identity : identities->arr) names("identities", "ssh identity", &identity);
+            }
+        }
     }
 
     Status read_vaults(V1Source& v1, const V1Registry& reg) {
@@ -492,12 +550,48 @@ private:
     bool has_server_key_ = false;
     std::map<std::pair<std::string, std::string>, std::string> kept_from_;  // (seat, name) -> where its value is from
     std::map<std::string, Values> seats_;
-    std::vector<std::string> notices_;
+    std::vector<std::string> notices_, name_notices_;
+    std::vector<CredentialName> names_;
+    std::set<std::string> too_long_;
     KindTally tally_;
+    bool names_only_;
 };
 
 }  // namespace
 
 std::unique_ptr<ImportKind> make_secrets_kind() { return std::make_unique<SecretsKind>(); }
+
+Status credential_names_there(const std::vector<CredentialName>& names,
+                              const std::function<bool(const std::string&, const std::string&)>& held, std::vector<std::string>& notices) {
+    // Said once for all the AIs that have it by the same entry.
+    std::map<std::pair<std::string, std::string>, std::pair<std::string, bool>> missing;
+    for (const CredentialName& n : names) {
+        if (!n.name.empty() && held(n.seat, n.name)) continue;
+        const bool a_name = n.name.find('_') != std::string::npos && n.name.size() <= 128 &&
+                            n.name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string::npos;
+        auto& [ais, in_v1] = missing[{n.what, a_name ? n.name : std::string("what stands there for a secret's name (not repeated)")}];
+        if ((", " + ais + ",").find(", " + n.ai + ",") == std::string::npos) ais += (ais.empty() ? "" : ", ") + n.ai;
+        in_v1 = in_v1 || n.in_v1;
+    }
+    std::string lost;
+    for (const auto& [which, whose] : missing) {
+        const std::string said = which.second + " for " + whose.first + " (" + which.first + ")";
+        if (whose.second) lost += (lost.empty() ? "" : "; ") + said;
+        else notices.push_back("nexus-config/credentials.json names " + said + ", which no store of v1's server has: v1 already refuses what needs it");
+    }
+    if (lost.empty()) return Status::Ok();
+    return Status::Refused("import: secrets: v2's vault would be without what nexus-config/credentials.json names, and v1 has: " + lost);
+}
+
+Status check_secret_names(const std::string& v1_dir, const std::string& home_dir, std::vector<std::string>& notices) {
+    std::unique_ptr<V1Source> v1, home;
+    if (const Status st = V1Source::open(v1_dir, v1); !st.ok()) return st;
+    if (const Status st = V1Source::open(home_dir, home); !st.ok()) return st;
+    v1->set_run(nullptr, std::move(home), /*stopped=*/false, std::string());
+    SecretsKind kind(/*names_only=*/true);
+    const Status st = kind.read(*v1);
+    notices = kind.name_notices();
+    return st;
+}
 
 }  // namespace nexus::app::migration
