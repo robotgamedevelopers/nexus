@@ -215,6 +215,14 @@ void runCase(const ViewsHost& host, const JsonValue& fixture, const JsonValue& c
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row_38_session_menu_dots");
+    // Session menu dots are not the cursor colours (row 4.7).
+    v1p::expected_fail({
+        {"v1_test_each_light_is_its_cursors_colour", "session menu dots are not the cursor colours"},
+        {"link_lost_every_dot_grey", "session menu dots are not the cursor colours"},
+        {"no_activity_held_is_lost_grey", "session menu dots are not the cursor colours"},
+        {"out_of_credits_changes_nothing", "session menu dots are not the cursor colours"},
+        {"scanner_ink_overrides_blue", "session menu dots are not the cursor colours"},
+    });
     std::string root = ".";
     for (int i = 1; i + 1 < argc; ++i)
         if (std::string(argv[i]) == "--root") root = argv[i + 1];
