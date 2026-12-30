@@ -542,7 +542,7 @@ int main(int argc, char** argv) {
     if (!walk::parse(argc, argv, args)) return 2;
     if (!args.faulty.empty() && args.faulty != "answer" && args.faulty != "step") fail("unknown fault " + args.faulty);
     for (unsigned attempt = 0; attempt < 5000; ++attempt) {
-        if (walk_from(args, args.seed * 1000 + attempt)) return 0;
+        if (walk_from(args, args.seed * 10000 + attempt)) return 0;
     }
     fail("no walk came upon a call at every place: read, launching, running, returning, given up when ended and when answered (an even seed: stopped at each)");
 }
