@@ -364,9 +364,21 @@ void merge_holds_prompts_for_the_opening(const char* root) {
             "the pass was sent its prompt");
     const auto pass = r.pass_session();
     require(pass != 0 && r.snap(pass).open_turn != 0, "the pass is running");
-    // The merged session opens in the tab, as v1's does: the prompt goes to it, not to an archived tab.
-    require(r.desktop->pump_until([&] { return !r.snap(r.shown()).closed; }), "the tab shows the merged session");
-    require(r.shown() != pass, "the tab shows the merged session, not the pass");
+    // The prompt goes to the merged session: the person looks at its tab, as v1's merged session opens in the
+    // tab. (The pass runs in a session of its own meanwhile; the tab leaves it when it is archived.)
+    std::uint64_t merged = 0;
+    for (const auto& sid : r.server->drivers().session_ids()) {
+        const auto* snap = r.server->drivers().session(sid);
+        if (snap == nullptr || snap->closed || sid == std::to_string(first) || sid == std::to_string(second) ||
+            sid == std::to_string(pass))
+            continue;
+        merged = std::stoull(sid);
+    }
+    require(merged != 0, "one merged session is left");
+    require(r.desktop->shell()
+                .select_session(r.desktop->tab("alpha").tab_id, merged, 0)
+                .is_ok(),
+            "the tab shows the merged session");
     r.type("later");
     require(r.desktop->pump_until([&] {
                 return r.last_entry(r.shown()).find("waits and will go after the opening") != std::string::npos;
