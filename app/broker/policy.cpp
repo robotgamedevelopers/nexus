@@ -464,7 +464,7 @@ bool ssh_copy_rel_forbidden(std::string_view rel) {
         const std::string& c = comps[i];
         if (c.empty() || c == "." || c == "..") return true;
         if (c == ".git" || c == ".claude" || c == ".mcp.json" || c == ".ssh" || c == ".gnupg" || c == ".aws" || c == ".kube" ||
-            wall::is_nexus_dir_name(c) || c == "vault") {
+            wall::is_nexus_dir_name(c)) {
             return true;
         }
         if (c == ".config" && i + 1 < comps.size() && (comps[i + 1] == "nova-bus" || comps[i + 1] == "nova-secrets")) {
