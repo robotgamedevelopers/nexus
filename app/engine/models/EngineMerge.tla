@@ -78,7 +78,7 @@ Type(i) ==
        ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1]
             /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1] ELSE UNCHANGED after
             /\ UNCHANGED <<held, gave>>
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back, gave, after,
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back, gave,
                    fresh, lives, passruns, crashes>>
 
 TypeHeld(i) ==
@@ -156,7 +156,7 @@ Fail ==
     /\ gave' = [i \in Ids |-> IF i \in src THEN dropped[i] ELSE gave[i]]
     /\ after' = Zero
     /\ phase' = "failed"
-    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back, gave, after,
+    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
 \* The person loads a source back mid-pass: it stays open, out of the merge, named in the opening.
@@ -177,7 +177,7 @@ LoseNew ==
     /\ gave' = [i \in Ids |-> IF i \in src THEN dropped[i] ELSE gave[i]]
     /\ after' = Zero
     /\ phase' = "failed"
-    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back, gave, after,
+    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
 \* /clear in the merged session ends the merge with no summary.
