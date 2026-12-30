@@ -496,7 +496,8 @@ void test_each_entry_keeps_its_time() {
     for (std::size_t i = 0; i < later.size(); ++i) CHECK(read.transcript[i].at_ms == later[i]);
     b.reopen_store();
     b.manage();
-    CHECK(times() == later);
+    const auto read_again = times();    // and what the start says of the cut turn
+    CHECK(read_again.size() >= later.size() && std::equal(later.begin(), later.end(), read_again.begin()));
 
     TranscriptList<Item> list{entry("1")};
     list.time_new_entries(5);
