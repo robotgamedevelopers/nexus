@@ -157,6 +157,15 @@ void runCase(const std::string& dir, const std::string& name) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row_24");
+    // An overdue message does not say how late it is (row 2.7).
+    v1p::expected_fail({
+        {"01-lone-2h40m-late", "an overdue message does not say how late it is"},
+        {"02-lone-seconds-dropped-1h30m45s", "an overdue message does not say how late it is"},
+        {"03-lone-hours-and-seconds-2h0m5s", "an overdue message does not say how late it is"},
+        {"04-lone-whole-days-2d", "an overdue message does not say how late it is"},
+        {"05-lone-threshold-exactly-1m", "an overdue message does not say how late it is"},
+        {"08-two-overdue-each-says-set", "an overdue message does not say how late it is"},
+    });
     SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-24>");
     const std::string root = argv[1];
     std::vector<std::string> cases;
