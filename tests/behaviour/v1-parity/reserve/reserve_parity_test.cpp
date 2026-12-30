@@ -197,6 +197,18 @@ bool match(const std::string& want, const std::string& got, const Fixture& f, co
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_reserve");
+    // nexus_reserve is not v1s helper; scripted commands still do not match (row 1.5).
+    v1p::expected_fail({
+        {"status-empty-host", "nexus_reserve is not v1s helper"},
+        {"acquire-renew-release", "nexus_reserve is not v1s helper"},
+        {"expiry", "nexus_reserve is not v1s helper"},
+        {"argument-errors", "nexus_reserve is not v1s helper"},
+        {"set-refused-without-grant", "nexus_reserve is not v1s helper"},
+        {"set-with-grant", "nexus_reserve is not v1s helper"},
+        {"slots-and-exclusive", "nexus_reserve is not v1s helper"},
+        {"run-and-sandbox", "nexus_reserve is not v1s helper"},
+        {"run-slots-and-exclusive", "nexus_reserve is not v1s helper"},
+    });
     {
     const std::string path = argc > 1 ? argv[1] : NEXUS_RESERVE_PARITY_FIXTURE;
     Fixture f;
