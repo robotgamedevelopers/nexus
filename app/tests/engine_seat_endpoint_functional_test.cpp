@@ -419,6 +419,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         return true;
     };
     eng.set_child_batch_hooks(std::move(bhooks));
+    eng.give_long_answers_whole_for_test();  // these answers are to fill the connections
     // nexus_fleet here is a call with no deadline (timeout_ms 0) that runs until it is cancelled.
     std::atomic<int> endless_started{0};
     std::atomic<int> endless_cancelled{0};

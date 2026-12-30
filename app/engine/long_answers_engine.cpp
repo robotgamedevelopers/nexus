@@ -14,7 +14,7 @@ using core::platform::Status;
 
 bool UnifiedServerEngine::hold_long_answer(AsyncConnectionTag conn, const broker::CallerContext& caller,
                                            const std::string& tool, std::string& said, const broker::McpServer::Reply& reply) {
-    if (said.size() <= broker::kLongAnswerBytes) return false;
+    if (said.size() <= broker::kLongAnswerBytes || long_answers_whole_) return false;
     const auto whole = std::make_shared<const std::string>(std::exchange(said, {}));
     // What the file holds is what the harness would be told: nothing the vault names. The jobs end before the redactor goes.
     const auto fit = [whole, tool, redactor = shared_redactor_.get()](broker::LongAnswerFiles* files, const std::string& why) {

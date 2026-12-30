@@ -459,6 +459,8 @@ public:
     starlark::CapabilityHost& starlark_caps() noexcept { return *starlark_caps_; }
     starlark::StarlarkHost& starlark() noexcept { return *starlark_; }
     broker::McpServer& broker() noexcept { return *broker_; }
+    // Tests of what a connection carries: a harness is given a long answer whole (hold_long_answer).
+    void give_long_answers_whole_for_test() noexcept { long_answers_whole_ = true; }
     jobs::JobManager& job_manager() noexcept { return *job_mgr_; }
     jobs::EndedWorkTracker& ended_work() noexcept { return *ended_work_; }
     jobs::TimerWheel& timer_wheel() noexcept { return *timer_wheel_; }
@@ -792,6 +794,7 @@ private:
     [[nodiscard]] bool hold_long_answer(AsyncConnectionTag conn, const broker::CallerContext& caller, const std::string& tool,
                                         std::string& said, const broker::McpServer::Reply& reply);
     std::map<std::string, std::shared_ptr<broker::LongAnswerFiles>> long_answers_;  // by session
+    bool long_answers_whole_ = false;
     [[nodiscard]] bool async_connection_is_child(std::uint64_t connection_id) const;
     // capability.grant, capability.revoke and capability.list for the caller the connection bound (engine_grants.cpp).
     [[nodiscard]] std::string handle_capability_rpc(const std::string& caller_ai, std::string_view request_json);
