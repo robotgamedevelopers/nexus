@@ -973,22 +973,47 @@ class Run:
             at = deeper
         return at
 
+    def own_digest(self, own, rel):
+        """The digest of `rel` in an AI's memory in v1, opened with no link followed on the way; None when no file has that name, and
+        "" for what cannot be read as one, or stands behind a link."""
+        try:
+            at = os.open(self.v1, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                *way, name = os.path.relpath(os.path.join(own, rel), self.v1).split("/")
+                for part in way:
+                    deeper = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+                    os.close(at)
+                    at = deeper
+                f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=at)
+            finally:
+                os.close(at)
+            with open(f, "rb") as file:
+                if not stat.S_ISREG(os.fstat(f).st_mode):
+                    return ""
+                h = hashlib.sha256()
+                for piece in iter(lambda: file.read(1 << 20), b""):
+                    h.update(piece)
+                return h.hexdigest()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return ""
+
     def bring(self, ai, look=False):
         """The files of an AI's memory that v2 had and v1 has not so, into v1's; how many. One that v1 has as at the switch is
         replaced, and kept in WORK/aside; one that v1 changed too stays, with v2's beside it as NAME.from-v2, or NAME.from-v2.2 and so
         on where another has that name. None is removed."""
         place, own = self.s["memories"][ai], os.path.join(self.v1, "ais", ai, "memory")
-        at_switch, n = self.path("backup", "v1", "ais", ai, "memory"), 0
-        for rel, st in entries(place) if os.path.isdir(place) else ():
+        at_switch, n, shut = self.path("backup", "v1", "ais", ai, "memory"), 0, {}
+        for rel, st in entries(place, nothing, shut) if os.path.isdir(place) else ():
             if not stat.S_ISREG(st.st_mode) or os.path.basename(rel) == ".DS_Store":
                 continue
-            has = [digest(p) if os.path.isfile(p) and not os.path.islink(p) else None for p in
-                   (os.path.join(place, rel), os.path.join(own, rel), os.path.join(at_switch, rel))]
+            was = os.path.join(at_switch, rel)
+            has = [digest(os.path.join(place, rel)), self.own_digest(own, rel), digest(was) if os.path.isfile(was) and not os.path.islink(was) else None]
             # Beside v1's own under a name nothing has: one that was brought before may have been written in since.
             twins, twin = [], rel + ".from-v2"
             while os.path.lexists(os.path.join(own, twin)):
-                there = os.path.join(own, twin)
-                twins.append(digest(there) if os.path.isfile(there) and not os.path.islink(there) else None)
+                twins.append(self.own_digest(own, twin))
                 twin = "%s.from-v2.%d" % (rel, len(twins) + 1)
             if has[0] in (has[1], has[2], *twins):  # nothing new in it, or brought before
                 continue
@@ -1032,6 +1057,8 @@ class Run:
                         pass
             finally:
                 os.close(folder)
+        for rel in () if look else sorted(shut):
+            say("  %s: %s is not brought, for it is shut to this login; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
         return n
 
     def memories(self):

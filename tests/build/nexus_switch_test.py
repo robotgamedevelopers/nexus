@@ -739,6 +739,19 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             right(switch("memories", ways=()), f"{ai}: 1 files brought into v1")
             assert twin.read_text() == "by v2, and gone on with in v1" and (own / "note.md.from-v2.2").read_text() == "by v2"
             right(switch("memories", ways=()), f"{ai}: 0 files brought into v1")
+            # A link in v1's memory is followed for nothing, not even to see that what is behind it is the same.
+            away = Path(json.loads((root / "work/state.json").read_text())["memories"][ai])
+            for at in (away / "sub", root / "elsewhere"):
+                at.mkdir()
+                (at / "linked.md").write_text("the same in both")
+            (own / "sub").symlink_to(root / "elsewhere")
+            os.mkfifo(own / "pipe.md.from-v2")
+            (own / "pipe.md").write_text("by v1")
+            (away / "pipe.md").write_text("by v2")
+            right(switch("memories", ways=()), f"{ai}: sub/linked.md is not brought, for a link is on its way", f"{ai}: 1 files brought into v1")
+            assert (own / "pipe.md.from-v2.2").read_text() == "by v2" and [p.name for p in (root / "elsewhere").iterdir()] == ["linked.md"]
+            for p in (own / "sub", own / "pipe.md", own / "pipe.md.from-v2", own / "pipe.md.from-v2.2"):
+                p.unlink()
 
             # back, ended as by a power cut just after it has moved v2's state, or an AI's memory, aside.
             cut = root / "cut_move.py"
