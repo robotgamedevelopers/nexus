@@ -115,6 +115,7 @@ def switch(v1s=V1S):
         run.v2_gone = lambda: not there.app
         run.end_v2 = lambda: there.ends(0)
         run.take_back_memories = lambda: {}
+        run.running = lambda: None      # v1 has ended
         run.look_at_v1, run.app_back, run.alone = lambda restore: [], lambda: None, lambda: None
         run.v1_program = lambda: __file__     # it is where it was
         there.v1 = 0
