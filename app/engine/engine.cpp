@@ -4529,9 +4529,7 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
     if (!route) return false;
     if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
-    const auto sets = ask_game(host, "scripts/policy/goal.star", "sets_goal", "[" + starlark::detail::json_escape(route->args[0]) + "]");
-    const auto* yes = sets ? std::get_if<bool>(&sets->data) : nullptr;
-    return yes != nullptr && *yes;
+    return sets_goal(host, route->args[0]);
 }
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {

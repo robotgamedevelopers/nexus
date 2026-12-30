@@ -1035,6 +1035,8 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+// Whether what was typed after /goal sets a goal, by the game (scripts/policy/goal.star; session_goal_person.cpp).
+[[nodiscard]] bool sets_goal(starlark::StarlarkHost* host, const std::string& text);
 // Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
 [[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
 // Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
