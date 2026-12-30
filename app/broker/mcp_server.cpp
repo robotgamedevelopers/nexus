@@ -860,6 +860,9 @@ std::string McpServer::handle_json(const CallerContext& caller, std::string_view
         // here when it ends. A copy is staged in the run's scratch directory by the runner's worker.
         CallerContext asking = caller;
         asking.request = id_key;
+        if (const JsonValue* meta = params->find("_meta"); meta != nullptr && meta->is_object()) {
+            meta->get_string("claudecode/toolUseId", asking.harness_call);
+        }
         auto shared_reply = std::make_shared<Reply>(std::move(reply));
         std::string ssh_action;
         tool_args.get_string("action", ssh_action);

@@ -42,6 +42,7 @@ std::shared_ptr<LiveCalls::Listed> LiveCalls::put(const broker::CallerContext& c
     c.request = caller.request;
     c.ai = caller.ai_name;
     c.session = caller.session_id;
+    c.harness_call = caller.harness_call;
     c.child = caller.is_child;
     c.turn = config_.open_turn ? config_.open_turn(caller.session_id) : 0;
     const std::uint64_t id = ++next_;
@@ -65,7 +66,7 @@ bool LiveCalls::end(const std::string& session) {
         if (c.session != session) continue;
         if (c.child) {
             if (c.turn == turn) beside.push_back(std::move(entry));
-        } else if (!config_.own || config_.own(c)) {
+        } else if (!config_.own || config_.own(session, c.harness_call, c.turn)) {
             ends.push_back(std::move(entry));
         }
     }

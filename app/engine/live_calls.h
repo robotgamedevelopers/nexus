@@ -5,9 +5,8 @@
 // ended: a job nexus_ssh started on another machine runs on there.
 //
 // A call ends so in two ways. On a harness that takes no message into its running turn (Antigravity), look(), each time
-// round the loop, ends the calls a waiting message is behind. On Codex, Grok and Muse, end() does when the person has the
-// message go in now (DriverSessionManager's empty Enter). On Claude nothing does, as in v1: the call goes on to its own end,
-// and Claude reads the message then. Another AI's message and a timer end none.
+// round the loop, ends the calls a waiting message is behind. On every other, end() does when the person has the message
+// go in now (DriverSessionManager's empty Enter and /goal). Another AI's message and a timer end none.
 //
 // A message waits behind the AI's own calls only. A sub-agent's alone holds nothing up, and is never ended; one over the
 // sub-agents' own connection ends with the AI's own of the same turn, as in v1.
@@ -33,17 +32,18 @@ class LiveCalls {
 public:
     struct Call {
         std::string connection, request, ai, session;
-        bool child = false;       // over a sub-agent's connection
-        std::uint64_t turn = 0;   // the turn open when it was asked
+        std::string harness_call;  // CallerContext::harness_call
+        bool child = false;        // over a sub-agent's connection
+        std::uint64_t turn = 0;    // the turn open when it was asked
         std::uint64_t job = 0;
-        bool by_message = false;  // the person's message ended it
+        bool by_message = false;   // the person's message ended it
     };
     struct Config {
         std::function<std::uint64_t(const std::string& session)> open_turn;
         // DriverSessionManager::person_waits_behind_turn.
         std::function<bool(const std::string& session)> message_waits;
         // DriverSessionManager::turn_waits_on; left out: every call over the harness's own connection is the AI's own.
-        std::function<bool(const Call& call)> own;
+        std::function<bool(const std::string& session, const std::string& harness_call, std::uint64_t turn)> own;
     };
 
 private:

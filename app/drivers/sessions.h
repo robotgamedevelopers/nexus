@@ -777,11 +777,10 @@ public:
     // has_pending_person_steer).
     [[nodiscard]] bool person_waits_behind_turn(const std::string& session_id) const;
     // Whether a tool call asked while `turn` was open is the AI's own, so that a message of the person's waits behind it, and no
-    // sub-agent's. On Codex and Muse a sub-agent's come over the same connection: their own are those of the open turn, one
-    // left from an earlier turn being a sub-agent's (v1 driver.py renew), and Codex says besides whether it is in one. Never on
-    // Claude, as in v1 (drivers/claude/src/driver.ts steer): the message is in the turn, and Claude reads it when the call has
-    // ended by itself.
-    [[nodiscard]] bool turn_waits_on(const std::string& session_id, std::uint64_t turn) const;
+    // sub-agent's. On Claude, Codex and Muse a sub-agent's come over the same connection: Claude's says which it is
+    // (`harness_call`, its own id of it; empty is taken for the AI's); Codex's and Muse's own are those of the open turn, one
+    // left from an earlier turn being a sub-agent's (v1 driver.py renew), and Codex says besides whether it is in one.
+    [[nodiscard]] bool turn_waits_on(const std::string& session_id, std::string_view harness_call, std::uint64_t turn) const;
     // The person has a message go in now (an empty Enter, a /goal): `end` ends the tool calls the session's AI is in, which
     // hold it up, and says whether it ended one (engine/live_calls.h).
     void set_end_calls(std::function<bool(const std::string& session_id)> end) { end_calls_ = std::move(end); }
