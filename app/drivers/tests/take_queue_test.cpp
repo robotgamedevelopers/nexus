@@ -1266,6 +1266,44 @@ void test_acp_a_turn_runs_on_what_was_chosen_as_it_opened() {
     }
 }
 
+// Claude is told both without a wait, and a refusal may come late: after the person has chosen another model with the same
+// effort, and even after a turn has opened on it. That choice stands, and is told. Beside a model that is refused too, the
+// effort goes back as it does alone.
+void test_a_late_refusal_of_claudes_takes_back_no_later_choice() {
+    enum class Late { No, SameTurn, NextTurn, BothRefused };
+    for (const Late late : {Late::No, Late::SameTurn, Late::NextTurn, Late::BothRefused}) {
+        Rig r;
+        const auto answer = [&](const std::string& id, bool refused) {
+            r.say(R"({"type":"control_response","response":{"subtype":")" + std::string(refused ? "error" : "success") +
+                  R"(","error":"refused","request_id":")" + id + R"("}})");
+        };
+        CHECK(r.mgr->set_model_and_effort("1", "sonnet", "low").is_ok());
+        r.send("one");
+        r.say(kResult);
+        CHECK(r.mgr->set_model_and_effort("1", "opus", "high").is_ok());
+        const auto at = r.lines.size();
+        r.send("two");
+        CHECK(r.lines.size() == at + 3);
+        const std::string model = request_id(r.lines[at]), effort = request_id(r.lines[at + 1]);
+        const bool again = late == Late::SameTurn || late == Late::NextTurn;
+        if (again) CHECK(r.mgr->set_model_and_effort("1", "sonnet", "high").is_ok());
+        answer(model, late == Late::BothRefused);
+        if (late == Late::NextTurn) {
+            r.say(kResult);
+            r.send("three");
+        }
+        answer(effort, true);
+        CHECK(r.snap().config.model == (late == Late::No ? "opus" : "sonnet"));
+        CHECK(r.snap().config.effort == (again ? "high" : "low"));
+        r.say(kResult);
+        const auto next = r.lines.size();
+        r.send("four");
+        bool told = false;
+        for (auto i = next; i < r.lines.size(); ++i) told = told || r.lines[i].find("\"effortLevel\":\"high\"") != std::string::npos;
+        CHECK(told == again);
+    }
+}
+
 // The effort is refused of the model the turn opened on, by the list of that model or by the harness's own word. Chosen
 // again meanwhile with another model, it stands and is the next turn's; with the same model it goes back; and a model
 // that is refused goes back whatever effort was chosen since.
@@ -1758,11 +1796,104 @@ void test_acp_driver_not_ready_during_the_wait() {
     CHECK(r.mgr->driver_not_ready("1"));
 }
 
+// The driver has died before the server's next look, and the model or the effort was changed meanwhile: the setting is
+// written before the prompt, and its write fails first. The words are in the conversation at once and go once, with the next
+// driver, which has the setting. A stop before the server sees the end leaves them there, and nothing goes.
+void test_a_prompt_behind_a_setting_is_kept_when_the_driver_had_died() {
+    constexpr const char* words = "written behind a setting";
+    struct Case {
+        Harness h;
+        bool model;
+        const char* next;
+        bool own_call = false;      // Grok with no model option: session/set_model
+    };
+    const std::vector<Case> cases = {
+        {Harness::Claude, true, "opus"},
+        {Harness::Claude, false, "low"},
+        {Harness::Grok, true, "grok-4.7-build-fast"},
+        {Harness::Grok, true, "grok-4.7-build-fast", true},
+        {Harness::Grok, false, "low"},
+        {Harness::Antigravity, true, "gemini-4-hydrogen"},
+        {Harness::Antigravity, false, "low"},
+        {Harness::Muse, true, "muse-wonder"},   // its effort goes with the prompt
+    };
+    for (const Case& c : cases) {
+        for (const bool stop : {false, true}) {
+            std::printf("  %s %s%s%s\n", std::string(harness_name(c.h)).c_str(), c.next, c.own_call ? " by its own call" : "",
+                        stop ? ", stopped" : "");
+            Rig r(c.h);
+            r.omit_acp_model = c.own_call;
+            r.send("one");
+            for (int i = 0; i < 40 && r.count(c.h == Harness::Muse ? "turn/start" : "one") == 0; ++i)
+                CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
+            CHECK(r.snap().open_turn == 1);
+            if (c.h == Harness::Claude) {
+                r.say(kResult);
+            } else if (c.h == Harness::Muse) {
+                std::string id;
+                for (const auto& l : r.lines) {
+                    JsonValue v;
+                    if (parse_json(l, v).is_ok() && v.get_str("method") == "turn/start") id = v.get("id")->dump();
+                }
+                r.say(muse_answers::result(id, R"({"turnId":"t1"})"));
+                r.say(R"({"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"s-1","turnId":"t1","terminal":"completed"}})");
+            } else {
+                end_acp_turn(r);
+            }
+            CHECK(r.snap().open_turn == 0 && r.snap().queue.empty() && r.host.spawned_specs().size() == 1);
+            CHECK(r.mgr->set_model_or_effort("1", c.model, c.next).is_ok());
+            const auto written = r.lines.size();
+            const auto shown_once = [&] {
+                const std::string all = r.shown(), entry = std::string("P:") + words + "|";
+                const auto at = all.find(entry);
+                return at != std::string::npos && all.find(entry, at + 1) == std::string::npos;
+            };
+
+            r.host.exit_all(1);
+            std::uint64_t turn = 77;
+            CHECK(r.mgr->submit_prompt("1", words, &turn, false, ++r.now).is_ok());
+            CHECK(turn == 0 && r.snap().open_turn == 0 && r.lines.size() == written);
+            CHECK(r.snap().queue.size() == 1 && r.snap().queue.front().text == words && shown_once());
+            if (stop) CHECK(r.mgr->blank_slate("1").is_ok() && r.snap().queue.empty() && shown_once());
+            // The fresh one's session is the harness's default until it is told.
+            r.acp_model = c.h == Harness::Antigravity ? "gemini-4-carbon" : "grok-4.7";
+            r.acp_effort = "high";
+            for (int i = 0; i < 40; ++i) {
+                CHECK(r.mgr->poll_session("1", 0, r.now += 100).is_ok());
+                // Muse says that it has the model.
+                if (c.h != Harness::Muse || r.lines.size() == written) continue;
+                JsonValue v;
+                if (parse_json(r.lines.back(), v).is_ok() && v.get_str("method") == "session/setModel" && r.count(words) == 0)
+                    r.say(muse_answers::result(v.get("id")->dump(), "{}"));
+            }
+            CHECK(shown_once());
+            if (stop) {
+                CHECK(r.host.spawned_specs().size() == 1 && r.count(words) == 0 && r.snap().stopped_by_person);
+                continue;
+            }
+            CHECK(r.host.spawned_specs().size() == 2 && r.count(words) == 1 && r.snap().queue.empty());
+            CHECK((c.model ? r.snap().config.model : r.snap().config.effort) == c.next);
+            bool told = false;
+            if (c.h == Harness::Claude) {
+                const auto& argv = r.host.spawned_specs().back().argv;
+                told = std::any_of(argv.begin(), argv.end(), [&](const std::string& a) {
+                    return c.model ? a == c.next : a == std::string("--effort=") + c.next;
+                });
+            } else {
+                for (auto i = written; i < r.lines.size() && r.lines[i].find(words) == std::string::npos; ++i)
+                    told = told || r.lines[i].find(c.next) != std::string::npos;
+            }
+            CHECK(told);
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     (void)argv;
     if (argc != 1) return 2;
+    test_a_prompt_behind_a_setting_is_kept_when_the_driver_had_died();
     test_a_model_claude_has_not_goes_back();
     test_the_old_drivers_lines_are_not_the_new_ones();
     test_a_running_claude_is_told();
@@ -1804,6 +1935,7 @@ int main(int argc, char** argv) {
     test_acp_setting_told_for_a_split_batch_gives_up();
     test_acp_a_turn_runs_on_what_was_chosen_as_it_opened();
     test_acp_a_refusal_takes_back_no_later_choice();
+    test_a_late_refusal_of_claudes_takes_back_no_later_choice();
     test_acp_model_that_clears_the_effort_waits_out_groks_own_turn();
     test_acp_late_answer_after_give_up_is_ignored();
     test_acp_two_changes_last_wins();

@@ -97,6 +97,13 @@ bool DriverSessionManager::own_turn_before_new_driver(const Runtime& rt) const {
            (rt.adapter->own_turn_running() || !rt.adapter->held_own_turn_lines().empty());
 }
 
+// A setting goes before the prompt it is for: one that cannot be written leaves the prompt unwritten too.
+Status DriverSessionManager::write_setting(Runtime& rt, const std::string& line) {
+    Status ws = rt.proc->write_line(line);
+    if (!ws.is_ok()) rt.prompt_unwritten = true;
+    return ws;
+}
+
 Status DriverSessionManager::apply_settings(Runtime& rt) {
     if (Status as = apply_next_account(rt, last_now_ms_); !as.is_ok()) return as;
     if (!rt.proc || !rt.snap.driver_alive || rt.closing_since_ms) return Status::ok();
@@ -144,7 +151,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             JsonValue::Object request;
             request["subtype"] = "set_model";
             request["model"] = wanted;
-            if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
+            if (const Status ws = write_setting(rt, claude_control(id, std::move(request))); !ws.is_ok()) return ws;
             used.given = wanted;
             if (tell_model) {
                 used.asked[id] = Runtime::Settings::Asked{true, used.model, cfg.model};
@@ -158,8 +165,8 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             JsonValue::Object request;
             request["subtype"] = "apply_flag_settings";
             request["settings"] = JsonValue(std::move(settings));
-            if (const Status ws = rt.proc->write_line(claude_control(id, std::move(request))); !ws.is_ok()) return ws;
-            used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort};
+            if (const Status ws = write_setting(rt, claude_control(id, std::move(request))); !ws.is_ok()) return ws;
+            used.asked[id] = Runtime::Settings::Asked{false, used.effort, cfg.effort, on.model};
         }
     }
     if (cfg.harness == Harness::Grok || cfg.harness == Harness::Antigravity) {
@@ -174,7 +181,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
                     std::find(opt->offered.begin(), opt->offered.end(), on.model) != opt->offered.end();
                 if (!(alpha && !listed && opt->current.rfind(on.model + "-", 0) == 0)) {
                     const std::string id = std::to_string(rt.next_req_id);
-                    if (Status ws = rt.proc->write_line(
+                    if (Status ws = write_setting(rt,
                             rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, on.model));
                         !ws.is_ok())
                         return ws;
@@ -185,7 +192,7 @@ Status DriverSessionManager::apply_settings(Runtime& rt) {
             } else {
                 const std::string id = std::to_string(rt.next_req_id);
                 if (Status ws =
-                        rt.proc->write_line(rt.adapter->encode_acp_set_model(rt.next_req_id, sid, on.model));
+                        write_setting(rt, rt.adapter->encode_acp_set_model(rt.next_req_id, sid, on.model));
                     !ws.is_ok())
                     return ws;
                 used.asked[id] = Runtime::Settings::Asked{true, used.model, on.model};
@@ -236,10 +243,10 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     if (listed) {
         const std::string id = std::to_string(rt.next_req_id);
         if (Status ws =
-                rt.proc->write_line(rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, on.effort));
+                write_setting(rt, rt.adapter->encode_acp_set_config(rt.next_req_id, sid, opt->id, on.effort));
             !ws.is_ok())
             return ws;
-        used.asked[id] = Runtime::Settings::Asked{false, used.effort, on.effort};
+        used.asked[id] = Runtime::Settings::Asked{false, used.effort, on.effort, on.model};
         ++rt.next_req_id;
         used.effort = on.effort;
         return Status::ok();
@@ -275,13 +282,17 @@ Status DriverSessionManager::tell_acp_effort(Runtime& rt) {
     return Status::ok();
 }
 
-// What the harness refused goes back to what it was, unless the person has chosen anew since the turn opened. An effort is
-// refused of a model: the same one chosen since for another model stands.
+// What the harness refused goes back to what it was, unless the person has chosen anew since it was asked. An effort is
+// refused of a model: the same one chosen since for another model stands, however late the refusal comes.
 void DriverSessionManager::take_back_choice(Runtime& rt, const Runtime::Settings::Asked& was, std::string& chosen) {
     auto& on = rt.settings.opened_on;
-    if (chosen == was.chosen && (was.model || rt.snap.config.model == on.model)) chosen = was.before;
+    if (chosen == was.chosen && (was.model || rt.snap.config.model == was.of)) chosen = was.before;
     std::string& opened = was.model ? on.model : on.effort;
-    if (opened == was.chosen) opened = was.before;
+    if (opened == was.chosen && (was.model || on.model == was.of)) opened = was.before;
+    // An effort asked beside a model that is refused is judged of the model that stays.
+    for (auto& [id, pending] : rt.settings.asked) {
+        if (was.model && !pending.model && pending.of == was.chosen) pending.of = was.before;
+    }
 }
 
 void DriverSessionManager::refuse_acp_setting(Runtime& rt, const Runtime::Settings::Asked& was,

@@ -68,9 +68,16 @@ void ToolLink::ask_other(Other other, std::vector<std::string>& replies, std::ve
     others_[id] = std::move(other);
 }
 
-void ToolLink::give_up(const std::string& why, std::vector<std::string>& log) {
+void ToolLink::ended(std::string_view harness, std::string_view cause, bool by_nexus, std::vector<std::string>& log) {
+    if (state_ == State::Down) return;
+    cause_ = (by_nexus ? "the nexus side of the connection failed: " : "the connection ended: ") + std::string(cause);
+    give_up(std::string(harness) + (by_nexus ? " cannot be told to reconnect" : " has no request that reconnects it inside its process"),
+            log, harness);
+}
+
+void ToolLink::give_up(const std::string& why, std::vector<std::string>& log, std::string_view harness) {
     state_ = State::Down;
-    log.push_back("muse: the AI's nexus tools are down (" + cause_ + "); " + why +
+    log.push_back(std::string(harness) + ": the AI's nexus tools are down (" + cause_ + "); " + why +
                   ". The next turn ends this host and starts a new one with a new connection.");
 }
 

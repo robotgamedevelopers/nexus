@@ -632,6 +632,18 @@ bool is_reserve_count_var(const std::string& name) {
 
 // ---- Default secret heuristic scanner (never echoes raw secret) ----
 
+// Whether `lead` starts a word anywhere in `text`, with at least `tail` key characters behind it. Inside a word it is part of
+// an ordinary name: disk-nova-space.
+bool has_key(std::string_view text, std::string_view lead, std::size_t tail) {
+    const auto of_key = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-'; };
+    for (std::size_t pos = text.find(lead); pos != std::string_view::npos; pos = text.find(lead, pos + 1)) {
+        if (pos != 0 && of_key(text[pos - 1])) continue;
+        const std::string_view rest = text.substr(pos + lead.size());
+        if (rest.size() >= tail && std::all_of(rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(tail), of_key)) return true;
+    }
+    return false;
+}
+
 class DefaultSecretDetector : public SecretDetector {
 public:
     bool contains_secret(const std::string& text, std::string& out_reason) const override {
@@ -646,14 +658,14 @@ public:
             {"-----BEGIN PGP PRIVATE KEY BLOCK-----", "PGP private key block"},
             {"-----BEGIN AGE SECRET KEY-----", "age secret key header"},
             {"AGE-SECRET-KEY-1", "age secret key literal"},
+            {"AGE-SECRET-KEY-PQ-1", "age secret key literal"},
+            {"NXKEY-SECRET-V2-", "nexus secret key literal"},
             {"github_pat_", "GitHub fine-grained PAT"},
             {"ghp_", "GitHub personal access token"},
             {"gho_", "GitHub OAuth token"},
             {"ghs_", "GitHub installation token"},
             {"ghu_", "GitHub user token"},
             {"glpat-", "GitLab personal access token"},
-            {"sk-ant-", "Anthropic API key"},
-            {"sk-proj-", "OpenAI project API key"},
             {"xoxb-", "Slack bot token"},
             {"xoxp-", "Slack user token"},
             {"xapp-", "Slack app token"},
@@ -663,6 +675,12 @@ public:
         for (const auto& m : kMarkers) {
             if (text.find(m.first) != std::string::npos) {
                 out_reason = m.second;
+                return true;
+            }
+        }
+        for (const auto& [lead, reason] : {std::pair("sk-ant-", "Anthropic API key"), std::pair("sk-proj-", "OpenAI project API key")}) {
+            if (has_key(text, lead, 0)) {
+                out_reason = reason;
                 return true;
             }
         }
@@ -687,41 +705,14 @@ public:
                 pos = text.find(prefix, pos + 4);
             }
         }
-        // Google / Gemini API keys: AIza followed by 20+ base64url chars.
-        {
-            std::size_t pos = text.find("AIza");
-            if (pos != std::string::npos && pos + 24 <= text.size()) {
-                bool ok = true;
-                for (std::size_t i = 4; i < 24; ++i) {
-                    unsigned char c = static_cast<unsigned char>(text[pos + i]);
-                    if (!(std::isalnum(c) || c == '_' || c == '-')) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (ok) {
-                    out_reason = "Google API key literal";
-                    return true;
-                }
-            }
+        // Google / Gemini API keys (AIza) and generic sk- tokens, each followed by 20+ base64url chars.
+        if (has_key(text, "AIza", 20)) {
+            out_reason = "Google API key literal";
+            return true;
         }
-        // Generic `sk-<20+ alnum>` tokens.
-        {
-            std::size_t pos = text.find("sk-");
-            if (pos != std::string::npos && pos + 23 <= text.size()) {
-                bool ok = true;
-                for (std::size_t i = 3; i < 23; ++i) {
-                    unsigned char c = static_cast<unsigned char>(text[pos + i]);
-                    if (!(std::isalnum(c) || c == '_' || c == '-')) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (ok) {
-                    out_reason = "secret key prefix sk-";
-                    return true;
-                }
-            }
+        if (has_key(text, "sk-", 20)) {
+            out_reason = "secret key prefix sk-";
+            return true;
         }
         return false;
     }

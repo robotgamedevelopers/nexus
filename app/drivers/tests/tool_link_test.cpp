@@ -3,8 +3,10 @@
 // A mock process stands in for Muse; no real time, sockets or network.
 #include "json.h"
 #include "muse_answers.h"
+#include "rpc_rig.h"
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +14,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -178,6 +181,45 @@ void a_host_that_cannot_reconnect_is_replaced() {
     CHECK(r.host.spawned_specs().size() == hosts + 1);
 }
 
+// Codex, Grok and Antigravity say nothing when their connection goes: the server's end of it does. The turn at work goes on,
+// the next has a new host, and its AI is told once. One that ends with its driver, or Claude's, is none of this.
+void a_connection_that_ends_with_no_notice() {
+    rpc_rig::Rig r(Harness::Codex, "tool-link-silent");
+    CHECK(r.ok);
+    std::vector<std::string> log;
+    r.mgr->set_driver_log([&](std::string_view line) { log.emplace_back(line); });
+    const auto logged = [&](std::string_view what) {
+        return std::count_if(log.begin(), log.end(), [&](const auto& l) { return l.find(what) != std::string::npos; });
+    };
+    CHECK(r.submit("work", false) && r.starts.size() == 1);
+    CHECK(r.say(r.start_answer(r.starts[0].id, "t1")) && r.say(r.started("t1")));
+    const std::size_t hosts = r.host.spawned_specs().size();
+    r.mgr->tools_connection_ended("s", "the harness closed its end of it", false);
+    r.mgr->tools_connection_ended("s", "the harness closed its end of it", false);
+    CHECK(logged("codex: the AI's nexus tools are down (the connection ended: the harness closed its end of it)") == 1);
+    CHECK(r.snap().open_turn != 0 && r.say(r.says("t1", "Done")) && r.say(r.completed("t1")));
+    CHECK(r.snap().open_turn == 0 && r.ai_text() == "Done|" && !r.mgr->tool_note("s"));
+    CHECK(r.host.spawned_specs().size() == hosts);
+    CHECK(r.submit("more", false));
+    for (int i = 0; i < 40 && r.starts.size() < 2; ++i) CHECK(r.poll());
+    CHECK(r.starts.size() == 2 && r.host.spawned_specs().size() == hosts + 1 && logged("starting a new host for this turn") == 1);
+    const auto note = r.mgr->tool_note("s");
+    CHECK(note && note->text == ToolLink::new_host_note("the connection ended: the harness closed its end of it"));
+    CHECK(r.say(r.start_answer(r.starts[1].id, "t2")) && r.say(r.started("t2")) && r.say(r.completed("t2")));
+    CHECK(r.submit("and more", false) && r.starts.size() == 3 && r.host.spawned_specs().size() == hosts + 1);
+    // Mail that opens the turn on the new host keeps its attempt through the boot.
+    CHECK(r.say(r.start_answer(r.starts[2].id, "t3")) && r.say(r.started("t3")) && r.say(r.completed("t3")));
+    r.mgr->tools_connection_ended("s", "the harness closed its end of it", false);
+    CHECK(r.mgr->submit_bus_prompt("s", "a letter", BusGive{1, 42}).is_ok());
+    for (int i = 0; i < 40 && r.starts.size() < 4; ++i) CHECK(r.poll());
+    CHECK(r.starts.size() == 4 && r.host.spawned_specs().size() == hosts + 2 && r.snap().opening_give == 42);
+
+    Rig muse;
+    muse.turn("work");
+    muse.mgr->tools_connection_ended("s", "the harness closed its end of it", false);
+    CHECK(!muse.mgr->adapter("s")->tool_link().down());
+}
+
 // A forfeit after the first was answered overtakes it: the older answer says nothing.
 void only_the_latest_answer_counts() {
     Rig r;
@@ -331,6 +373,7 @@ int main() {
     } while (0)
     RUN(a_forfeit_is_answered_with_a_reconnect());
     RUN(a_host_that_cannot_reconnect_is_replaced());
+    RUN(a_connection_that_ends_with_no_notice());
     RUN(only_the_latest_answer_counts());
     RUN(a_forfeit_while_a_conversation_is_resumed_is_heard());
     RUN(what_waits_keeps_its_order_on_the_new_host());
