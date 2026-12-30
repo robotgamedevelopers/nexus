@@ -147,7 +147,7 @@ void exercise(const S &repo, const S &scene) {
         const auto look = win->shell().cursor_for_session(day_id(*win, "codex")).state().look;
         require(look == (want ? sync::CursorLook::Pulse : sync::CursorLook::Grey), ("the pip " + when + ": " + sync::cursor_look_name(look)).c_str());
         const S who = server.who("ai-claude", "ai-codex");
-        require((who.find("ai-codex\tworking") != S::npos) == want && (who.find("ai-codex\tidle") != S::npos) != want, ("who " + when + ": " + who).c_str());
+        require((who.find("ai-codex\tworking") != S::npos) == want && (who.find("ai-codex\tidle") != S::npos || who.find("ai-codex\tstopped") != S::npos) != want, ("who " + when + ": " + who).c_str());
     };
     at_work(true, "while the job runs");
     std::uint64_t next_connection = 509;
@@ -184,21 +184,23 @@ void exercise(const S &repo, const S &scene) {
         prompt("codex", "NEW_WORK");
         require(drivers.wire["codex"].find(job) == S::npos, "stopped job stayed dropped");
     } else if (scene == "ends" || scene == "lost") {
-        // The AI does nothing more: the job is looked at on nexus's own time, over a restart too.
+        // The AI does nothing more: nexus looks at the job itself, here as it starts (later looks go by the real clock, and are
+        // app/tests/job_sweeps_test.cpp's).
         prompt("codex", "GOES_ON");
         at_work(true, "after a turn");
         const auto turns = drivers.mocks.at("codex").turns;
-        win.reset();
-        server.stop();
-        require(server.open().ok(), "reopen server with the job running");
-        win = std::make_unique<Desktop>(server, cfg);
+        const auto again = [&] {
+            win.reset();
+            server.stop();
+            require(server.open().ok(), "reopen server");
+            win = std::make_unique<Desktop>(server, cfg);
+        };
+        again();
         at_work(true, "after a restart");
         (scene == "ends" ? machine->finished : machine->forgotten) = true;
-        at_work(true, "until the job is looked at again");
-        for (int looks = 0; looks < 4 && held("ai-codex", own.id); ++looks) {
-            clock.advance(4 * 3600 * 1000);
-            pump();
-        }
+        at_work(true, "until the job is looked at");
+        again();
+        pump();
         require(!held("ai-codex", own.id), "the declaration is released");
         at_work(false, "once the job is over");
         require(drivers.mocks.at("codex").turns == turns, "and no turn was started for it");
