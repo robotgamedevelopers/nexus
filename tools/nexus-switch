@@ -75,7 +75,8 @@ def digest(path):
 
 class Run:
     def __init__(self, a):
-        self.v1, self.home, self.client, self.to = (os.path.abspath(p) for p in (a.v1, a.home, a.client, a.to))
+        self.v1, self.home, self.client = (os.path.abspath(p) for p in (a.v1, a.home, a.client))
+        self.to = self.home + "/.nexus-v2"  # what v2's app opens by itself, and nothing else
         self.bin, self.app, self.place, self.v1_app, self.profile, self.push_guard = a.bin, a.app, a.place, a.v1_app, a.profile, a.push_guard
         self.ways = dict(w.split("=", 1) for w in a.way)
         self.log = self.to + "-log"
@@ -321,7 +322,7 @@ def main():
     h = os.path.expanduser("~")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["look", "go"])
-    for name, at in (("v1", h + "/.nexus/server"), ("home", h), ("client", h + "/.nexus/client"), ("to", h + "/.nexus-v2"), ("bin", ROOT + "/build-v2"),
+    for name, at in (("v1", h + "/.nexus/server"), ("home", h), ("client", h + "/.nexus/client"), ("bin", ROOT + "/build-v2"),
                      ("app", ROOT + "/build-v2/Nexus.app"), ("place", "/Applications/nexus.app"),
                      ("v1-app", h + "/Applications/nexus.app"), ("profile", None), ("push-guard", None)):
         p.add_argument("--" + name, default=at)

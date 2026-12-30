@@ -68,7 +68,7 @@ def way(root, what):
         (root / "window.up").touch()
         apart(root, *me, root / "client", root / "window.up")
     elif what == "open-v2":
-        v2 = apart(root, root / "bin/nexus-engine", "ssp-server", "--state-dir", root / "v2", "--repo-root", (root / "source").resolve(),
+        v2 = apart(root, root / "bin/nexus-engine", "ssp-server", "--state-dir", root / "home/.nexus-v2", "--repo-root", (root / "source").resolve(),
                    "--port", "0", "--ready-file", root / "ready", "--max-ms", "300000")
         (root / "v2.pid").write_text(str(v2.pid))
 
@@ -90,7 +90,7 @@ def main(engine, accept, source, scratch):
         (root / "home/Applications/nexus.app/app").write_text("v1")
         subprocess.run([root / "bin/app_engine_import_accept", "fixture-live", root / "v1"], check=True, stdout=subprocess.DEVNULL)
         me = f"{sys.executable} -I {Path(__file__).resolve()} --way {root}"
-        words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--to", root / "v2", "--bin", root / "bin",
+        words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--bin", root / "bin",
                  "--push-guard", root / "guard", "--app", root / "built/Nexus.app", "--place", place,
                  *[f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
                                                                  ("open-v1", "open-v1"), ("open-v2", "open-v2"))]]
@@ -118,7 +118,10 @@ def main(engine, accept, source, scratch):
         was = picture()
         v1_up()
         switch("look", 0, "nothing is in the way")
-        assert not (root / "v2").exists()
+        words += ["--to", root / "home"]
+        switch("go", 2, "unrecognized arguments: --to")     # it would be renamed, and v2's app opens no other
+        del words[-2:]
+        assert not (root / "home/.nexus-v2").exists()
         v1_is_up()
         print("ok   look changes nothing", flush=True)
 
@@ -142,13 +145,13 @@ def main(engine, accept, source, scratch):
         real = root / "engine"
         (root / "bin/nexus-engine").rename(real)
         for what, line, said in (("the import fails", 'case "$*" in *--look*) ;; "import --from"*"--client"*) echo no room >&2; exit 1;; esac', "no room"),
-                                 ("not all came", 'case "$*" in *--look*) ;; "import --from"*"--client"*) "%s" "$@" || exit 1; rm -r "%s/v2/harness"; exit;; esac'
+                                 ("not all came", 'case "$*" in *--look*) ;; "import --from"*"--client"*) "%s" "$@" || exit 1; rm -r "%s/home/.nexus-v2/harness"; exit;; esac'
                                   % (real, root), "v2 has not what v1 has"),
                                  ("v2 does not open", 'case "$1" in self-check) echo broken; exit 3;; esac', "v2 does not open: broken")):
             (root / "bin/nexus-engine").write_text(f'#!/bin/sh\n{line}\nexec "{real}" "$@"\n')
             (root / "bin/nexus-engine").chmod(0o700)
             switch("go", 1, "v1's server: stop", "STOPPED: ", said, "v1 runs again")
-            assert not (root / "v2/ais-may-start").exists()
+            assert not (root / "home/.nexus-v2/ais-may-start").exists()
             v1_is_up()
             print("ok   " + what + ": v1 runs again, as it was", flush=True)
         (root / "bin/nexus-engine").unlink()
@@ -156,14 +159,14 @@ def main(engine, accept, source, scratch):
 
         for again in (False, True):
             switch("go", 0, "lines equal", "each in its place", "v2 runs", *(["is kept"] if again else []))
-            assert held(root / "v2/store") and not held(root / "v1/store") and not held(root / "client")
+            assert held(root / "home/.nexus-v2/store") and not held(root / "v1/store") and not held(root / "client")
             assert picture() == was, "v1 changed"
             assert (place / "Contents/Info.plist").read_bytes() == (root / "built/Nexus.app/Contents/Info.plist").read_bytes()
-            wait(lambda: not (root / "v2/ais-may-start").exists(), "v2 did not take the word that its AIs may start")
+            wait(lambda: not (root / "home/.nexus-v2/ais-may-start").exists(), "v2 did not take the word that its AIs may start")
             switch("go", 1, "v2 runs: quit it first") if not again else None
-            wait(lambda: held(root / "v2/store"), "v2 was ended")
+            wait(lambda: held(root / "home/.nexus-v2/store"), "v2 was ended")
             os.kill(int((root / "v2.pid").read_text()), signal.SIGTERM)
-            wait(lambda: not held(root / "v2/store"), "v2 did not end")
+            wait(lambda: not held(root / "home/.nexus-v2/store"), "v2 did not end")
             v1_up()     # and this is the whole way back
             print("ok   go" + (" again, into a new directory" if again else ", and v1 opened again after it"), flush=True)
     print("nexus_switch_test: passed")
