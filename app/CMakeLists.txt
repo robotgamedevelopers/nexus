@@ -2398,6 +2398,18 @@ if(NEXUS_UNIFIED_ENGINE)
         target_link_libraries(app_engine_sign_in_run_walk PRIVATE nexus_app_engine)
         target_compile_options(app_engine_sign_in_run_walk PRIVATE ${app_warnings})
 
+        # Signing an AI out from inside nexus: the server act of /logout (the window's ask-first is another
+        # change), driven at the engine's own sign_out call. Made-up vendor programs.
+        if(NOT WIN32)
+            add_executable(app_engine_sign_out_test tests/engine_sign_out_test.cpp)
+            target_link_libraries(app_engine_sign_out_test PRIVATE nexus_app_engine)
+            target_compile_options(app_engine_sign_out_test PRIVATE ${app_warnings})
+            file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_out_test)
+            add_test(NAME app_engine_sign_out_test COMMAND app_engine_sign_out_test ${CMAKE_CURRENT_SOURCE_DIR}/..
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_sign_out_test)
+            set_tests_properties(app_engine_sign_out_test PROPERTIES LABELS functional TIMEOUT 240)
+        endif()
+
         # Signing an AI in from inside nexus: the real engines and the real wall, made-up vendor programs.
         if(NOT WIN32)
             add_executable(app_engine_sign_in_test tests/engine_sign_in_test.cpp)

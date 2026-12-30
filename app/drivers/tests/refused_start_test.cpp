@@ -369,6 +369,24 @@ void a_missing_login_after_the_wait() {
     }
 }
 
+// /logout ends a start that waited for its login: refused with the login's own words (no-credential, so the
+// gate holds it for the sign-in), the prompt kept at the front of the queue and said once. No driver tried to
+// start, so no failed start is counted.
+void a_signed_out_wait_is_refused() {
+    Rig r;
+    r.mgr->set_login_gate([](const SessionConfig&, std::string&) { return DriverSessionManager::StartAnswer::Waits; });
+    r.add();
+    CHECK(r.say("first words").is_ok() && r.mgr->start_waits("1"));
+    r.mgr->login_lost("acct-a", ++r.now);
+    CHECK(!r.mgr->start_waits("1") && r.mgr->start_is_refused("1"));
+    const auto& s = r.s();
+    CHECK(s.queue.size() == 1 && s.queue[0].text == "first words" && !s.queue[0].is_peer && !s.queue[0].is_wake);
+    CHECK(s.sign_in_held && s.driver_down && s.failed_starts == 0);
+    std::size_t said = 0;
+    for (const auto& t : s.transcript) said += t.text.find("no-credential: the account acct-a is signed out") != std::string::npos ? 1 : 0;
+    CHECK(said == 1);
+}
+
 // The refusal ends the wait and is said once. No driver tried to start, so no failed start is counted.
 void a_refusal_ends_the_wait_before_it() {
     Rig r;
@@ -401,6 +419,7 @@ int main() {
     too_large_is_still_refused();
     codex_is_no_exception();
     a_missing_login_after_the_wait();
+    a_signed_out_wait_is_refused();
     a_refusal_ends_the_wait_before_it();
     std::printf("refused_start_test: ok\n");
     return 0;
