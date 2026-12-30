@@ -122,6 +122,7 @@ struct SeatWallRequest {
     bool own_command = false;
     std::string stand_in_dir;
     std::vector<std::string> own_harness_reads;
+    std::string session_notes_dir;     // WalledRunRequest::session_notes_dir
     std::string* wall_line = nullptr;  // filled with the wall's own line of what it grants
 };
 
@@ -276,6 +277,9 @@ struct WalledRunRequest {
     // passes the same checks as the seat's own read roots; one reached through a link the AI could have made (in a
     // directory any of its sessions writes) that leads out of its directories is refused.
     std::vector<std::string> server_ro_roots;
+    // PinnedHelper only: the notes the server keeps for the session that asks (<state_dir>/cairn/<session>), read only, for
+    // that one run. The server names it, never a caller; the wall builder holds it to that exact place.
+    std::string session_notes_dir;
     // The server's own run, behind the seat's wall but not among the AI's jobs (server_job_owner): a stop of the AI
     // neither ends nor refuses it. Never set from a caller's request.
     bool server_job = false;

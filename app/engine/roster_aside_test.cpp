@@ -1149,6 +1149,67 @@ void test_a_prompt_to_a_set_aside_ai_waits() {
     fs::remove_all(w.root);
 }
 
+// An AI taken out of ais.json is no AI of this nexus from the next start: a message to it is refused in v1's words, and
+// what waited for it is returned to its sender. Put back, it is the same AI, in the session it had.
+void test_an_ai_taken_out_and_put_back() {
+    const std::string accounts =
+        R"({"version":3,"owner":"pat","accounts":[{"name":"pat","provider":"claude","billing":"subscription"}]})";
+    const auto ais = [](bool bee) {
+        return std::string(R"({"version":2,"ais":[{"name":"ada","accounts":["pat"],"admin":true})") +
+               (bee ? R"(,{"name":"bee","accounts":["pat"]})" : "") + "]}";
+    };
+    const Written w = write_roster(accounts, ais(true));
+    write_launch(w.root);
+    const fs::path ais_path = w.root / "nexus-config" / "ais.json";
+    CHECK(fs::exists(ais_path));
+    nexus::app::bus::ManualClock clock(1'700'000'000'000ull);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = w.root.string();
+    cfg.clock_override = &clock;
+    std::string ada, bee, waited;
+    const auto send = [&](nexus::app::engine::UnifiedServerEngine& eng) {
+        nexus::app::bus::SendRequest mail;
+        mail.from_session = std::stoull(ada);
+        mail.to = "bee";
+        mail.subject = "plan";
+        mail.body = "are you there";
+        return eng.bus().send(mail);
+    };
+    {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        (void)transcript_text(eng, "ada", &ada);
+        (void)transcript_text(eng, "bee", &bee);
+        CHECK(!ada.empty() && !bee.empty());
+        CHECK(eng.bus().set_duty("bee", nexus::app::bus::Duty::Off).ok);
+        const auto sent = send(eng);
+        CHECK(sent.status.ok);
+        waited = sent.message_id;
+        eng.close();
+    }
+    write_text(ais_path, ais(false));
+    for (int opens = 0; opens < 2; ++opens) {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        const auto refused = send(eng);
+        CHECK(!refused.status.ok && refused.status.message.find("bee is not an AI of this nexus") == 0);
+        CHECK(eng.bus().delivery_status("ada", waited).find("RETURNED: bee is no longer an AI of this nexus") == 0);
+        eng.close();
+    }
+    write_text(ais_path, ais(true));
+    for (int opens = 0; opens < 2; ++opens) {
+        nexus::app::engine::UnifiedServerEngine eng(cfg);
+        CHECK(eng.open().ok());
+        const auto sent = send(eng);
+        CHECK(sent.status.ok && sent.target_session == std::stoull(bee));
+        std::string again;
+        (void)transcript_text(eng, "bee", &again);
+        CHECK(again == bee);
+        eng.close();
+    }
+    fs::remove_all(w.root);
+}
+
 // The line about a damaged store goes to a tab that is open, and is not taken for told in one nobody sees.
 void test_store_damage_is_told_in_an_open_tab() {
     const std::string accounts =
@@ -1200,6 +1261,7 @@ void test_store_damage_is_told_in_an_open_tab() {
 }
 
 int main() {
+    test_an_ai_taken_out_and_put_back();
     test_store_damage_is_told_in_an_open_tab();
     test_a_prompt_to_a_set_aside_ai_waits();
     test_a_mistake_goes_back_to_the_last_files();

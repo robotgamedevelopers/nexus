@@ -1706,6 +1706,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
         wreq.own_harness_reads = req.own_harness_reads;
+        if (req.mode == WalledRunMode::PinnedHelper) wreq.session_notes_dir = req.session_notes_dir;
         wreq.wall_line = &out_prepared.wall_line;
         if (req.mode == WalledRunMode::PinnedHelper) {
             wreq.net_tcp = helper_net_tcp;
