@@ -255,7 +255,8 @@ void whole(const std::string& recorded, bool stopped) {
     for (std::uint64_t id = 1; id <= 13; ++id) {
         std::set<std::string> shown;
         for (const auto& e : session(*v2.st, id).transcript) {
-            if (e.kind == Snapshot::TranscriptItem::Kind::UserPrompt && e.peer) {
+            check(!(e.kind == Snapshot::TranscriptItem::Kind::UserPrompt && e.peer), how + "no message is a prompt: " + e.text);
+            if (e.kind == Snapshot::TranscriptItem::Kind::Bus) {
                 check(shown.insert(e.text).second, how + "session " + std::to_string(id) + " shows a message once");
             }
         }

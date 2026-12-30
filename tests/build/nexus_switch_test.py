@@ -1,16 +1,14 @@
-"""tools/nexus-switch: go, lift and back over a made-up v1, with v2's real import and server, and made-up apps and windows.
+"""tools/nexus-switch over a made-up v1, with v2's real import and server, and made-up apps and windows.
 
-usage: nexus_switch_test.py <nexus-engine> <app_engine_import_accept> <source root> <scratch directory> [case]...
-What stands in for the system's own (osascript, codesign, open, nexus-server, nexus-update-client) is this file with --way: each
-"nexus" is a process that holds the lock the real one holds. Every case begins and ends with v1 up as it was, and needs no other.
+usage: nexus_switch_test.py <nexus-engine> <app_engine_import_accept> <source root> <scratch directory>
+What stands in for the system's own (osascript, open, v1's nexus-server) is this file with --way: each "nexus" is a process that holds
+the lock the real one holds.
 """
 import fcntl
 import hashlib
-import json
 import os
 from pathlib import Path
-import re
-import resource
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -22,42 +20,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ends_with_test import watch
 
-# left-over: the made-up v1 is one. disk: the room it asks for is for a real directory.
-KNOWN = ("left-over disk no-definition no-server-config no-mas-bandwidth no-program sign-in-again starts-afresh "
-         "start-afresh walls").split()
 
-
-def plist(app):
-    return re.search(r"<string>(.*)</string>", (app / "Contents/Info.plist").read_text())[1]
-
-
-def plist_of(version):
-    return ('<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString'
-            f"</key><string>{version}</string></dict></plist>")
-
-
-def hold(at, gone, *program):
-    """Holds a lock, with its number in it, until TERM or until the file `gone` is gone."""
+def hold(at, gone):
+    """Holds a lock until the file `gone` is gone."""
     fd = os.open(at, os.O_RDONLY if os.path.isdir(at) else os.O_RDWR | os.O_CREAT, 0o600)
-    stop = []
-    root = Path(os.environ["R"])
-    signal.signal(signal.SIGTERM, lambda *_: None if (root / "deaf").exists() else stop.append(1))
     fcntl.flock(fd, fcntl.LOCK_EX)
-    if not os.path.isdir(at):
-        os.ftruncate(fd, 0)
-        os.write(fd, b"%d\n" % os.getpid())
-    child = subprocess.Popen(program) if program else None
-    while not stop and (gone == "-" or os.path.exists(gone)):
+    while os.path.exists(gone):
         time.sleep(0.05)
-    if child:
-        child.terminate()
-        child.wait()
-    if not os.path.isdir(at):
-        os.ftruncate(fd, 0)
-        os.close(fd)
-        time.sleep(1)       # its lock is free, and the process is there a moment longer
-        while (root / "lingers").exists():
-            time.sleep(0.05)
 
 
 def held(path):
@@ -82,650 +51,131 @@ def wait(done, what):
 
 
 def apart(root, *words):
-    subprocess.Popen([sys.executable, "-I", __file__, "--hold", str(root), *map(str, words)], stdin=subprocess.DEVNULL,
-                     stdout=open(root / "apart.log", "ab"), stderr=subprocess.STDOUT, start_new_session=True)
+    return subprocess.Popen(list(map(str, words)), stdin=subprocess.DEVNULL, stdout=open(root / "apart.log", "ab"), stderr=subprocess.STDOUT,
+                            start_new_session=True)
 
 
-def way(root, what, words):
+def way(root, what):
+    me = (sys.executable, "-I", __file__, "--hold")
     if what == "quit":
         (root / "window.up").unlink(missing_ok=True)
     elif what == "stop":
-        if not (root / "nostop").exists():
-            (root / "server.up").unlink(missing_ok=True)
+        (root / "server.up").unlink(missing_ok=True)
     elif what == "start":
         (root / "server.up").touch()
-        apart(root, root / "v1/store", root / "server.up")
-    elif what == "sign":
-        if "-r-" in words:
-            print('designated => identifier "x"')
-        elif (root / "badsign").exists() and (root / "badsign").read_text() in words[-1]:
-            sys.exit("a sealed resource is missing or invalid")
-    elif what == "update":
-        if words == ["--help"]:
-            print("--keep")
-            return
-        # As the real one: what is kept is written over by nothing else.
-        keep, app, installed = Path(words[1]), Path(words[2]), Path(words[3])
-        if keep.exists() and plist(installed) == plist(app):
-            return
-        if keep.exists() and plist(keep) == plist(installed):
-            shutil.rmtree(installed)
-            shutil.copytree(app, installed)
-            return
-        if keep.exists() and plist(keep) != plist(app):
-            sys.exit(f"another app is kept at {keep}, and is not written over: name another place")
-        if not keep.exists():
-            shutil.copytree(app, keep)
-        installed.rename(root / "between.app")
-        keep.rename(installed)
-        (root / "between.app").rename(keep)
-    elif what == "click":       # somebody opens v2's app, when its state is aside and v1 does not run yet
-        (root / "click").unlink()
-        (root / "v2").mkdir()
-        apart(root, root / "v2/client.sock.lock", "-")
-        wait(lambda: held(root / "v2/client.sock.lock"), "the click opened nothing")
-    elif what == "open":
-        app = Path(words[-1])
-        if plist(app).startswith("1"):
-            (root / "window.up").touch()
-            apart(root, root / "client", root / "window.up")
-        else:
-            if (root / "slow").exists():
-                apart(root, "--later", 5)
-            else:
-                v2(root)
+        apart(root, *me, root / "v1/store", root / "server.up")
+    elif what == "open-v1":
+        (root / "window.up").touch()
+        apart(root, *me, root / "client", root / "window.up")
+    elif what == "open-v2":
+        v2 = apart(root, root / "bin/nexus-engine", "ssp-server", "--state-dir", root / "home/.nexus-v2", "--repo-root", (root / "source").resolve(),
+                   "--port", "0", "--ready-file", root / "ready", "--max-ms", "300000")
+        (root / "v2.pid").write_text(str(v2.pid))
 
 
-def v2(root):
-    apart(root, root / "v2/client.sock.lock", "-", root / "bin/nexus-engine", "ssp-server", "--state-dir", root / "v2",
-          "--repo-root", (root / "source").resolve(), "--port", "0", "--ready-file", root / "ready", "--max-ms", "300000")
-
-
-def main(engine, accept, source, scratch, *names):
+def main(engine, accept, source, scratch):
+    for tool in ("nexus-switch", "nexus-update", "nexus-update-client", "nexus-deploy-main"):  # run by their names on the day
+        assert os.access(source / "tools" / tool, os.X_OK), f"tools/{tool} is not a program: its executable bit is gone"
     with tempfile.TemporaryDirectory(dir=scratch) as at:
         root = Path(at).resolve()
         _end = watch(root)
-        # The machine as these tests have it: their own processes, a home and an environment of their own, whatever else runs there.
-        (root / "ps").mkdir()
-        (root / "ps/ps").write_text(f"""#!/bin/sh
-case " $* " in *" -p "*) exec /bin/ps "$@";; esac
-[ -e '{root}/click' ] && [ ! -e '{root}/v2' ] && '{sys.executable}' -I '{Path(__file__).resolve()}' --way '{root}' click
-all=$(/bin/ps "$@")
-printf '%s\\n' "$all" | grep -F -e '{root}/'
-""")
-        (root / "ps/ps").chmod(0o700)
-        kept = {name: os.environ[name] for name in ("PATH", "LANG", "TMPDIR", "USER", "LOGNAME", "SHELL") if name in os.environ}
-        os.environ.clear()
-        os.environ.update(kept, PATH=f"{root}/ps:{kept.get('PATH', '/usr/bin:/bin')}", HOME=str(root / "home"))
-        for folder in ("bin", "home/Applications", "client", "built", "guard/git-hooks"):
+        os.environ["HOME"] = str(root / "home")
+        for folder in ("bin", "home/Applications/nexus.app", "client", "apps", "built/Nexus.app/Contents", "guard/git-hooks"):
             (root / folder).mkdir(parents=True)
         for program in (engine, accept, source / "app/tests/engine_import_accept.py"):
             shutil.copy2(program, root / "bin")
         (root / "source").symlink_to(source.resolve())
-        (root / "guard/git-hooks/pre-push").write_text("#!/bin/sh\n")
+        (root / "built/Nexus.app/Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.0.0"}))
+        place = root / "apps/nexus.app"
+        (root / "home/Applications/nexus.app/app").write_text("v1")
         subprocess.run([root / "bin/app_engine_import_accept", "fixture-live", root / "v1"], check=True, stdout=subprocess.DEVNULL)
-        installed = root / "home/Applications/nexus.app"
-        for app, version in ((installed, "1.0.80"), (root / "built/Nexus.app", "2.0.0")):
-            (app / "Contents/MacOS").mkdir(parents=True)
-            (app / "Contents/_CodeSignature").mkdir()
-            (app / "Contents/_CodeSignature/CodeResources").write_text(version)
-            (app / "Contents/Info.plist").write_text(plist_of(version))
         me = f"{sys.executable} -I {Path(__file__).resolve()} --way {root}"
-        ways = [f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
-                ("open-app", "open"), ("codesign", "sign"), ("update-client", "update"))]
-        begin = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--to", root / "v2", "--bin", root / "bin",
-                 "--push-guard", root / "guard", "--app", root / "built/Nexus.app", "--installed", installed,
-                 *[word for name in KNOWN for word in ("--accept", name)]]
+        words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--bin", root / "bin",
+                 "--push-guard", root / "guard", "--app", root / "built/Nexus.app", "--place", place,
+                 *[f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
+                                                                 ("open-v1", "open-v1"), ("open-v2", "open-v2"))]]
 
-        def switch(verb, *words, room=None, script=source / "tools/nexus-switch", ways=ways):
-            def full():
-                resource.setrlimit(resource.RLIMIT_FSIZE, (room, room))
-            r = subprocess.run([sys.executable, "-I", str(script), verb, "--work", str(root / "work"),
-                                *(map(str, begin) if verb == "go" else ()), *(ways if verb != "lift" else ()), *map(str, words)],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300,
-                               preexec_fn=full if room is not None else None)
-            assert "Traceback" not in r.stdout, r.stdout
-            return r.returncode, r.stdout
-
-        def right(result, *words):
-            assert result[0] == 0 and all(word in result[1] for word in words), f"exit {result[0]}\n{result[1]}"
-
-        def stops(result, *words):
-            assert result[0] == 1 and "STOPPED: " in result[1] and all(word in result[1] for word in words), f"exit {result[0]}\n{result[1]}"
+        def switch(verb, code, *said):
+            r = subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", verb, *map(str, words)], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+            assert r.returncode == code and "Traceback" not in r.stdout and all(s in r.stdout for s in said), f"exit {r.returncode}\n{r.stdout}"
+            return r.stdout
 
         def picture():
-            return {str(p.relative_to(root / "v1")): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((root / "v1").rglob("*"))
-                    if p.is_file() and not p.is_symlink() and p.name != "server.log"}
+            """Every name of v1's directory and app, with what it is and when it was written."""
+            return {str(p): (p.lstat().st_ino, p.lstat().st_mode, p.lstat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "")
+                    for top in (root / "v1", root / "home/Applications/nexus.app") for p in sorted([top, *top.rglob("*")])}
+
+        def v1_is_up():
+            wait(lambda: held(root / "v1/store") and held(root / "client"), "v1 is not up")
+            assert picture() == was, "v1 changed"
 
         def v1_up():
-            until = time.monotonic() + 20
-            while not (held(root / "v1/store") and held(root / "client")):
-                assert time.monotonic() < until, "v1 is not up"
-                time.sleep(0.1)
+            way(root, "start")
+            way(root, "open-v1")
+            v1_is_up()
 
-        def back_on_v1():
-            v1_up()
-            assert plist(installed) == "1.0.80" and not (root / "v2").exists(), "v2 is still in its place"
-            now = picture()
-            assert now == was, "v1 changed: " + ", ".join(sorted({name for name, _ in set(was.items()) ^ set(now.items())}))
-
-        def there_and_back():
-            stops(switch("go", room=0), "the disk is full", "free some room")
-            v1_up()
-            print("ok   go on a full disk: it stops before v1 is touched", flush=True)
-
-            right(switch("go"), "SWITCHED", "every AI is held")
-            assert plist(installed) == "2.0.0" and not held(root / "v1/store") and held(root / "v2/store")
-            right(switch("lift"), "LIFTED: v2 took the word")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   go, lift and back", flush=True)
-
-        def left_over():
-            right(switch("go"), "SWITCHED")
-            left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
-            stops(switch("back", "--way=patience=2"), "1 processes of it, or that name its directory, are left", f"pids {left.pid}.", "NO NEXUS RUNS NOW")
-            assert not held(root / "v1/store") and (root / "v2").is_dir()
-            left.kill()
-            left.wait()
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   back with a process left over: its number is said, and once it is gone back goes on", flush=True)
-
-        def hangs():
-            right(switch("go"), "SWITCHED")
-            (root / "deaf").touch()
-            for _ in range(2):
-                result = switch("back", "--way=patience=2")
-                stops(result, "v2 did not end in 2 s", "nothing else was changed")
-                assert held(root / "v2/store") and not held(root / "v1/store")
-            pids = re.search(r"\(pids ([0-9 ]+)\)", result[1])[1]
-            assert len(pids.split()) == 2, pids
-            # One that is gone from the list of processes, while its lock is let go only two seconds later.
-            lock = subprocess.Popen([sys.executable, "-I", "-c", "import fcntl, os, sys, time; os.chdir(sys.stdin.readline().strip()); "
-                                     "f = os.open('store', os.O_RDONLY); fcntl.flock(f, fcntl.LOCK_EX); time.sleep(2)"],
-                                    stdin=subprocess.PIPE, text=True)
-            lock.stdin.write(f"{root / 'v2'}\n")
-            lock.stdin.close()
-            right(switch("back", "--stop-v2", "kill -9 " + pids), "BACK on v1")
-            lock.wait()
-            (root / "deaf").unlink()
-            back_on_v1()
-            print("ok   back with a v2 that hangs", flush=True)
-
-        def lingers():
-            right(switch("go"), "SWITCHED")
-            app = int((root / "v2/client.sock.lock").read_text())
-            (root / "lingers").touch()
-            for _ in range(2):      # the second one finds no lock held, and knows the process all the same
-                stops(switch("back", "--way=patience=3"), f"its process (pid {app}) is there still", f"--stop-v2 'kill -9 {app}'",
-                      "NO NEXUS RUNS NOW")
-                assert not held(root / "v2/client.sock.lock") and not held(root / "v1/store") and plist(installed) == "2.0.0"
-            right(switch("back", "--stop-v2", f"kill -9 {app}"), "BACK on v1")
-            (root / "lingers").unlink()
-            back_on_v1()
-            print("ok   back with v2's process there after its state is let go: it is waited for, and named", flush=True)
-
-        def no_app():
-            right(switch("go"), "SWITCHED")
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGKILL)
-            result = switch("back", "--way=patience=2")
-            stops(result, "v2's server runs without its app", "nothing else was changed")
-            server = re.search(r"--stop-v2 '(kill [0-9 ]+)'", result[1])[1]
-            right(switch("back", "--stop-v2", server), "BACK on v1")
-            back_on_v1()
-            print("ok   back with v2's app gone and its server left", flush=True)
-
-        def lifted():
-            right(switch("go"), "SWITCHED")
-            right(switch("lift"), "LIFTED: v2 took the word")
-            left = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(root / "v2/work")])
-            result = switch("back", "--way=patience=2")
-            stops(result, f"pids {left.pid}.", "NO NEXUS RUNS NOW", "type `back` again")
-            assert "type `go`" not in result[1], result[1]
-            left.kill()
-            left.wait()
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   the same after lift, where go is no way on", flush=True)
-
-        def late():
-            (root / "slow").touch()
-            stops(switch("go", "--way=patience=2"), "v2 does not run")
-            (root / "slow").unlink()
-            until = time.monotonic() + 30
-            while not (root / "v2/store").is_dir() or not held(root / "v2/store"):
-                assert time.monotonic() < until, "v2 did not come"
-                time.sleep(0.1)
-            right(switch("lift"), "homes:", "LIFTED: v2 took the word")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   a v2 that comes later than go waits: lift goes on with it", flush=True)
-
-        def full():
-            right(switch("go"), "SWITCHED")
-            result = switch("back", room=0)
-            stops(result, "the disk is full")
-            assert held(root / "v2/store") and "NO NEXUS" not in result[1], "v2 was ended, with no room to go back"
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
-            until = time.monotonic() + 30
-            while held(root / "v2/store") or held(root / "v2/client.sock.lock"):
-                assert time.monotonic() < until, "v2 did not end"
-                time.sleep(0.1)
-            time.sleep(1.5)
-            stops(switch("back", room=0), "the disk is full", "NO NEXUS RUNS NOW")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            # Room for what is noted of the steps, and too little for v2's store. The programs are kept already.
-            stops(switch("go", room=4 * (root / "work/state.json").stat().st_size), "v1's server: stop", "nexus-engine import exited",
-                  "NO NEXUS RUNS NOW")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
-
-        def opened():
-            right(switch("go"), "SWITCHED")
-            (root / "click").touch()
-            stops(switch("back", "--way=patience=2"), "nexus was opened meanwhile (pids ", "`back` again ends it")
-            assert held(root / "v2/client.sock.lock") and not held(root / "v1/store"), "v1 was started beside v2"
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            right(switch("go"), "SWITCHED")
-            # One that has only just been started: it holds nothing yet.
-            app = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)", str(installed / "Contents/MacOS/Nexus")])
-            stops(switch("back", "--way=patience=2"), f"nexus was opened meanwhile (pids {app.pid})", "NO NEXUS RUNS NOW")
-            assert not held(root / "v1/store") and not (root / "v2").exists()
-            app.kill()
-            app.wait()
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   v2 opened while back is at work: v1 is not started beside it", flush=True)
-
-        def one_at_a_time():
-            right(switch("go"), "SWITCHED")
-            with open(root / "nexus-app.lock", "r+") as lock:
-                assert "nexus-switch (process " in lock.read()
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                lock.seek(0)
-                lock.truncate()
-                lock.write("nexus-update (process 7)\n")
-                lock.flush()
-                stops(switch("back"), "nexus-update (process 7) works")
-                r = subprocess.run([sys.executable, "-I", source / "tools/nexus-update", "go", root / "built/Nexus.app", "--installed", installed,
-                                    "--state", root / "v2", "--dir", root / "updates"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                assert r.returncode == 1 and "NOT UPDATED: nexus-update (process 7) works" in r.stdout, r.stdout
-            assert held(root / "v2/store") and held(root / "v2/client.sock.lock")
-            # One that was suspended, with Control-Z, holds the locks.
-            first = subprocess.Popen([sys.executable, "-I", source / "tools/nexus-switch", "back", "--work", root / "work", *ways],
-                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            said = first.stdout.readline()
-            first.send_signal(signal.SIGSTOP)
-            try:
-                stops(switch("back"), f"another nexus-switch (process {first.pid}) works in", "Type `fg`")
-            finally:
-                first.send_signal(signal.SIGCONT)
-            said += first.stdout.read()
-            right((first.wait(), said), "BACK on v1")
-            back_on_v1()
-            print("ok   nexus-switch and nexus-update: one at a time, and one that was suspended is named", flush=True)
-
-        def old_copy():
-            """A window of v1 from an old copy of the app: it would start v1's server again."""
-            def copy(of):
-                return subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)", f"{of}/.nexus-prev-1.app/Contents/MacOS/nexus"])
-            others = [copy("/elsewhere") for _ in range(14)]    # as another test on this machine may have
-            olds = [copy(installed.parent)]
-            try:
-                for more in (0, 13):
-                    olds += [copy(installed.parent) for _ in range(more)]
-                    result = switch("go")
-                    stops(result, "other-app: another nexus runs (pids ", "one of v1 could start v1's server again")
-                    named, _, left = re.search(r"another nexus runs \(pids ([0-9 ]+?)( and ([0-9]+) more)?\)", result[1]).groups()
-                    assert set(named.split()) <= {str(old.pid) for old in olds} and len(named.split()) + int(left or 0) == len(olds), result[1]
-                    assert held(root / "v1/store") and held(root / "client"), "v1 was ended"
-            finally:
-                for p in others + olds:
-                    p.kill()
-                    p.wait()
-            print("ok   a window of an old copy of v1 is named before v1 is ended", flush=True)
-
-        def again():
-            nonlocal was
-            look = lambda: subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "look", "--work", root / "work-look", *map(str, begin)],
-                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            right(switch("go"), "SWITCHED")
-            r = look()
-            right((r.returncode, r.stdout), "v2 runs, its AIs held", "LOOKED: v1 does not run")
-            way(root, "start", [])
-            wait(lambda: held(root / "v1/store"), "v1 did not start")
-            r = look()
-            assert r.returncode == 1 and "V1 RUNS AGAIN" in r.stdout, r.stdout
-            for verb, says in (("lift", "v1 runs again"), ("go", "v1 runs again"), ("back", "v1 runs: nothing is put back under it")):
-                result = switch(verb)
-                stops(result, says, "current/bin/nexus-server stop`, then `back`")
-                assert "NO NEXUS" not in result[1], result[1]
-            (root / "v1/by-an-ai").write_text("new")
-            way(root, "stop", [])
-            wait(lambda: not held(root / "v1/store"), "v1 did not end")
-            stops(switch("lift"), "1 entries of v1's directory were changed", "by-an-ai", "`back`, then `go` brings it")
-            was = picture()
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            right(switch("go"), "SWITCHED")
-            right(switch("lift"), "LIFTED: v2 took the word")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   v1 that ran again after the switch: lift refuses, and back and go bring what is new", flush=True)
-
-        def known():
-            """What was changed in v1 may be accepted, but never its store or a login; and v1 beside a lifted v2 that is down."""
-            nonlocal was
-            right(switch("go"), "SWITCHED")
-            for name in ("store/by-v1", "accounts/by-v1"):
-                made = not (root / "v1" / name).parent.exists()
-                (root / "v1" / name).parent.mkdir(exist_ok=True)
-                (root / "v1" / name).write_text("new")
-                result = switch("lift", "--accept", "v1-changed")
-                stops(result, "its store or its logins are not as they were", name, "`back`, then `go` brings it")
-                assert "[accepted]" not in result[1] and (root / "v2/store").is_dir(), result[1]
-                (root / "v1" / name).unlink()
-                if made:
-                    (root / "v1" / name).parent.rmdir()
-            (root / "v1/by-hand").write_text("new")
-            right(switch("lift", "--accept", "v1-changed"), "by-hand   [accepted]", "LIFTED: v2 took the word")
-            was = picture()
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
-            wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
-            way(root, "start", [])
-            wait(lambda: held(root / "v1/store"), "v1 did not start")
-            result = switch("go")
-            stops(result, "v1 runs again", "then `back`, then `go`")
-            assert "as you would any day" not in result[1], result[1]
-            way(root, "stop", [])
-            wait(lambda: not held(root / "v1/store"), "v1 did not end")
-            stops(switch("go"), "start it as you would any day")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   what lift accepts of v1's changes, and v1 beside a lifted v2 that is down", flush=True)
-
-        def broken():
-            """What nobody thought of ends in words, and says whether a nexus runs."""
-            right(switch("go"), "SWITCHED")
-            stamps, state, way_of = root / "work/stamps.v1", root / "work/state.json", root / "work/state.json.new"
-            stamps.write_text("{")
-            way_of.mkdir()
-            result = switch("back")
-            stops(result, "IsADirectoryError", "fault.txt", "what was changed in v1 since the switch is not known")
-            assert held(root / "v2/store") and "NO NEXUS" not in result[1], result[1]
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
-            wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
-            stops(switch("back"), "IsADirectoryError", "NO NEXUS RUNS NOW")
-            way_of.rmdir()
-            kept = state.read_text()
-            state.write_text("{")
-            stops(switch("back"), "state.json", "does not read", "SWITCH-STEPS.md, G")
-            state.write_text(kept)
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   an error nobody thought of: said in words; and a list that does not read stops no way back", flush=True)
-
-        def stuck():
-            """An engine that never answers, and Control-C."""
-            real = root / "engine"
-            (root / "bin/nexus-engine").rename(real)
-            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*) [ -e "{root}/stuck" ] && exec sleep 600;; esac\n'
-                                                   f'exec "{real}" "$@"\n')
-            (root / "bin/nexus-engine").chmod(0o700)
-            (root / "stuck").touch()
-            stops(switch("go", "--way=limit=15"), "nexus-engine import --from did not answer in 15 s", "NO NEXUS RUNS NOW")
-            go = subprocess.Popen([sys.executable, "-I", source / "tools/nexus-switch", "go", "--work", root / "work", *map(str, begin), *ways],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            said = ""
-            for line in go.stdout:
-                said += line
-                if line == "import:\n":
-                    time.sleep(1)
-                    go.send_signal(signal.SIGINT)
-            stops((go.wait(), said), "STOPPED: interrupted", "NO NEXUS RUNS NOW")
-            assert "Traceback" not in said, said
-            (root / "stuck").unlink()
-            right(switch("go"), "SWITCHED")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   an engine that never answers, and Control-C: said in words, and go goes on", flush=True)
-
-        def drive_away():
-            """The directory with the checkout and the build is gone: back works from the copies go keeps."""
-            right(switch("go"), "SWITCHED")
-            (root / "bin").rename(root / "away")
-            kept = root / "work/bin"
-            assert all((kept / name).is_file() for name in ("nexus-switch", "nexus-update-client", "nexus-update"))
-            r = subprocess.run([sys.executable, "-I", kept / "nexus-update-client", "--help"], stdout=subprocess.PIPE, text=True)
-            assert r.returncode == 0 and "--keep" in r.stdout
-            right(switch("back", script=kept / "nexus-switch"), "BACK on v1")
-            (root / "away").rename(root / "bin")
-            back_on_v1()
-            print("ok   back without the checkout and the build", flush=True)
-
-        def rehearsal():
-            """The rehearsal on a copy, with v1 up: behind the wall where there is one, and else without any program it would refuse."""
-            words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--bin", root / "bin", "--push-guard", root / "guard",
-                     "--serve", "2", *([] if sys.platform == "darwin" else ["--no-wall"])]
-            (root / "nothing").mkdir()
-            r = subprocess.run([sys.executable, "-I", source / "tools/nexus-switch", "rehearse", "--work", root / "rehearsal", *words],
-                               env={**os.environ, "PATH": str(root / "nothing")}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True)
-            right((r.returncode, r.stdout), "=== the way back", "v1's copy is byte for byte as it was", "REHEARSED", "the copy is removed")
-            assert "Traceback" not in r.stdout and not (root / "rehearsal").exists(), r.stdout
-            assert held(root / "v1/store") and held(root / "client") and not (root / "v2").exists()
-            back_on_v1()
-            print("ok   the rehearsal on a copy, with v1 up", flush=True)
-
-        def updated():
-            """A back that was not finished, go, an update of v2, and back; and what back refuses for, with v2 up."""
-            right(switch("go"), "SWITCHED")
-            (root / "click").touch()
-            stops(switch("back", "--way=patience=2"), "nexus was opened meanwhile")
-            opened = (root / "v2/client.sock.lock").read_text().strip()
-            os.kill(int(opened), signal.SIGTERM)
-            wait(lambda: subprocess.run(["/bin/ps", "-o", "stat=", "-p", opened], stdout=subprocess.PIPE, text=True).stdout.strip()[:1] in ("", "Z"),
-                 "the one that was opened did not end")
-            right(switch("go"), "SWITCHED")
-            for file, new in (("Info.plist", plist_of("2.0.1")), ("_CodeSignature/CodeResources", "2.0.1")):
-                (installed / "Contents" / file).write_text(new)
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            assert {"2.0.0", "2.0.1"} <= {plist(app) for app in (root / "work").glob("app-v2-*.app")}, "an app of v2's was written over"
-
-            right(switch("go"), "SWITCHED")
-            state = json.loads((root / "work/state.json").read_text())
-            kept, programs = Path(state["kept"]), root / "work/bin"
-
-            def refused(*says):
-                result = switch("back")
-                stops(result, "Nothing was changed, and v2 is as it was", *says)
-                assert held(root / "v2/store") and held(root / "v2/client.sock.lock") and "NO NEXUS" not in result[1], result[1]
-            (root / "badsign").write_text("app-v1-")
-            refused("is not whole as it was signed", "a sealed resource")
-            (root / "badsign").unlink()
-            kept.rename(root / "away.app")
-            refused("is not there as the app v1 had (1.0.80)")
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
-            wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
-            result = switch("back")
-            stops(result, "is not there as the app v1 had", "Nothing was changed, and no nexus runs", "NO NEXUS RUNS NOW")
-            assert "v2 is as it was" not in result[1], result[1]
-            (root / "away.app").rename(kept)
-            # And what it goes past: v2's own app changed, and the programs of the build away.
-            programs.rename(root / "programs")
-            (root / "bin").rename(root / "away")
-            (installed / "Contents/written").write_text("into it")
-            (root / "badsign").write_text("nexus.app")
-            right(switch("back"), "BACK on v1")
-            (root / "badsign").unlink()
-            (root / "away").rename(root / "bin")
-            back_on_v1()
-            right(switch("go"), "SWITCHED")
-            installed.rename(root / "trash.app")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   back after an update of v2 and a back that was not finished; and what it refuses for, with v2 up", flush=True)
-
-        def restore_cut():
-            """back --restore, cut at each of its steps, and back again, which finishes it. v1's program is its own here."""
-            nonlocal was
-            if not os.path.lexists(root / "v1/current"):
-                (root / "v1/current").symlink_to("builds/by-test")
-            (root / "v1/builds/by-test/bin").mkdir(parents=True)
-            (root / "v1/builds/by-test/formats").write_text("format store-record 3 3\nformat store-snapshot 4 4\n")
-            place = root / "v1" / os.readlink(root / "v1/current") / "bin"
-            place.mkdir(parents=True, exist_ok=True)
-            (place / "nexus-server").write_text(f"#!/bin/sh\nexec {me} start\n")
-            (place / "nexus-server").chmod(0o700)
-            was = picture()
-            own = [w for w in ways if not w.startswith("--way=start-v1=")]
-            right(switch("go", ways=own), "SWITCHED")
-            os.kill(int((root / "v2/client.sock.lock").read_text()), signal.SIGTERM)
-            wait(lambda: not held(root / "v2/store") and not held(root / "v2/client.sock.lock"), "v2 did not end")
-            time.sleep(1.5)
-            (root / "v1/by-hand").write_text("new since the switch")
-            parts = ("v1", "v2", "v2-vault-wrap", "work", "home")
-            for part in parts:
-                if (root / part).exists():
-                    subprocess.run(["/bin/cp", "-Rp", root / part, root / f"as-{part}"])     # but for a socket
-            # The script itself, ended as by a power cut at the given one of its renames, or of the directories it makes, from the
-            # first step of the restore on.
-            cut = root / "cut.py"
-            cut.write_text("""import os, sys
-script, what, at = sys.argv[1], sys.argv[2], int(sys.argv[3])
-sys.argv = [script] + sys.argv[4:]
-begun = [0]
-def counted(name):
-    real = getattr(os, name)
-    def call(*a, **k):
-        if name == "rename" and "restored-" in str(a[1]) and not begun[0]:
-            if what == "rename" and at == 0:
-                os._exit(9)
-            begun[0] = 1
-            return after(real(*a, **k), name)
-        return after(real(*a, **k), name) if begun[0] else real(*a, **k)
-    return call
-def after(result, name):
-    if name == what:
-        begun[0] += 1
-        if begun[0] > at:
-            os._exit(9)
-    return result
-os.rename, os.makedirs = counted("rename"), counted("makedirs")
-exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__file__": script})
-""")
-            cuts = 0
-            for what, at in [("makedirs", 1), ("makedirs", 4), *(("rename", n) for n in range(40))]:
-                r = subprocess.run([sys.executable, "-I", cut, source / "tools/nexus-switch", what, str(at), "back", "--restore", "--work", root / "work", *own],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                if r.returncode != 9:
-                    right((r.returncode, r.stdout), "BACK on v1")
-                    break
-                cuts += 1
-                restoring = json.loads((root / "work/state.json").read_text()).get("restoring")
-                result = switch("back", ways=own)
-                if restoring:
-                    right(result, "BACK on v1", "a --restore was cut: going on with it")
-                    back_on_v1()
-                else:       # cut later than the restore: as it changed the apps, or once v1's server was asked to start
-                    assert result[0] == 0 or "v1 runs: nothing is put back under it" in result[1], result[1]
-                    wait(lambda: held(root / "v1/store"), "v1 is not up")
-                    assert plist(installed) == "1.0.80" and picture() == was
-                way(root, "quit", [])
-                way(root, "stop", [])
-                wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
-                time.sleep(1.2)
-                for part in parts:
-                    shutil.rmtree(root / part, ignore_errors=True)
-                    if (root / f"as-{part}").exists():
-                        subprocess.run(["/bin/cp", "-Rp", root / f"as-{part}", root / part])
-            assert cuts >= 7, cuts
-            back_on_v1()
-            print(f"ok   back --restore cut at each of {cuts} steps, and finished by back", flush=True)
-
-        def rename_refused():
-            """The system refuses one of the two renames that put v1's app back: no copy is made instead, and back again goes on."""
-            refuse = root / "refuse.py"
-            refuse.write_text("""import errno, os, sys
-script, which = sys.argv[1], sys.argv[2]
-sys.argv = [script] + sys.argv[3:]
-real = os.rename
-def rename(a, b, **k):
-    if str((a, b)[which == "second"]).endswith("/Applications/nexus.app"):
-        raise OSError(errno.EPERM, "Operation not permitted")
-    return real(a, b, **k)
-os.rename = rename
-exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__file__": script})
-""")
-
-            def tree(app):
-                return {str(p.relative_to(app)): p.read_bytes() for p in app.rglob("*") if p.is_file()}
-            for which in ("first", "second"):
-                right(switch("go"), "SWITCHED")
-                kept = Path(json.loads((root / "work/state.json").read_text())["kept"])
-                v1s, v2s, before = tree(kept), tree(installed), set((root / "work").glob("app-*.app"))
-                r = subprocess.run([sys.executable, "-I", refuse, source / "tools/nexus-switch", which, "back", "--work", root / "work", *ways],
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                stops((r.returncode, r.stdout), "could not be renamed to", "Operation not permitted", "Both apps are whole", "NO NEXUS RUNS NOW")
-                new = set((root / "work").glob("app-*.app")) - before
-                assert f"v1's is {kept}, v2's {next(iter(new), installed)}. " in r.stdout, r.stdout
-                assert len(new) == (which == "second") and installed.exists() == (which == "first"), new
-                assert tree(kept) == v1s and tree(new.pop() if new else installed) == v2s, "an app is not whole"
-                assert not held(root / "v1/store")
-                right(switch("back"), "BACK on v1")
-                back_on_v1()
-                assert tree(installed) == v1s
-            print("ok   a rename of the apps that is refused: both are whole, and back again goes on", flush=True)
-
-        def stop_fails():
-            (root / "nostop").touch()
-            result = switch("go", "--way=patience=2")
-            stops(result, "v1 did not stop", "Its server runs on: open nexus.app, and v1 is there")
-            assert held(root / "v1/store") and "NO NEXUS" not in result[1], result[1]
-            (root / "nostop").unlink()
-            right(switch("go"), "SWITCHED")
-            right(switch("back"), "BACK on v1")
-            back_on_v1()
-            print("ok   v1's server does not stop: it is there, and that is said", flush=True)
-
-        every = {case.__name__: case for case in (there_and_back, left_over, hangs, lingers, no_app, lifted, late, full, opened, one_at_a_time, old_copy,
-                                                     again, known, broken, stuck, drive_away, stop_fails, rehearsal, updated, restore_cut, rename_refused)}
-        cases = [every[name] for name in names or every]
-        way(root, "start", [])
-        way(root, "open", [str(installed)])
-        v1_up()
         was = picture()
-        try:
-            for case in cases:
-                case()
-        finally:
-            for name in ("deaf", "lingers", "nostop", "window.up", "server.up"):
-                (root / name).unlink(missing_ok=True)
-            out = subprocess.run(["ps", "-axo", "pid=,command="], stdout=subprocess.PIPE, text=True).stdout
-            for line in out.splitlines():
-                if f"{root}/" in line and int(line.split()[0]) != os.getpid():
-                    try:
-                        os.kill(int(line.split()[0]), signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-            time.sleep(0.5)
+        v1_up()
+        switch("look", 0, "nothing is in the way")
+        words += ["--to", root / "home"]
+        switch("go", 2, "unrecognized arguments: --to")     # it would be renamed, and v2's app opens no other
+        del words[-2:]
+        assert not (root / "home/.nexus-v2").exists()
+        v1_is_up()
+        print("ok   look changes nothing", flush=True)
+
+        whole = (root / "v1/store/snapshot").read_bytes()
+        stamp = (root / "v1/store/snapshot").stat()
+        (root / "v1/store/snapshot").write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+        assert "server: stop" not in switch("go", 1, "Nothing was changed") and held(root / "v1/store") and held(root / "client"), "v1 was ended"
+        (root / "v1/store/snapshot").write_bytes(whole)
+        os.utime(root / "v1/store/snapshot", ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        v1_is_up()
+        print("ok   a store that does not read whole is found with v1 up", flush=True)
+
+        (place / "Contents").mkdir(parents=True)
+        (place / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.0.80"}))
+        switch("go", 1, "is version 1.0.80, not v2", "Nothing was changed")
+        shutil.rmtree(place)
+        v1_is_up()
+        print("ok   an app that is not v2 is not written over", flush=True)
+
+        # The import fails; then what came is not what v1 has; then v2 does not run.
+        real = root / "engine"
+        (root / "bin/nexus-engine").rename(real)
+        for what, line, said in (("the import fails", 'case "$*" in *--look*) ;; "import --from"*"--client"*) echo no room >&2; exit 1;; esac', "no room"),
+                                 ("not all came", 'case "$*" in *--look*) ;; "import --from"*"--client"*) "%s" "$@" || exit 1; rm -r "%s/home/.nexus-v2/harness"; exit;; esac'
+                                  % (real, root), "v2 has not what v1 has"),
+                                 ("v2 does not open", 'case "$1" in self-check) echo broken; exit 3;; esac', "v2 does not open: broken")):
+            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\n{line}\nexec "{real}" "$@"\n')
+            (root / "bin/nexus-engine").chmod(0o700)
+            switch("go", 1, "v1's server: stop", "STOPPED: ", said, "v1 runs again")
+            assert not (root / "home/.nexus-v2/ais-may-start").exists()
+            v1_is_up()
+            print("ok   " + what + ": v1 runs again, as it was", flush=True)
+        (root / "bin/nexus-engine").unlink()
+        real.rename(root / "bin/nexus-engine")
+
+        for again in (False, True):
+            switch("go", 0, "lines equal", "each in its place", "v2 runs", *(["is kept"] if again else []))
+            assert held(root / "home/.nexus-v2/store") and not held(root / "v1/store") and not held(root / "client")
+            assert picture() == was, "v1 changed"
+            assert (place / "Contents/Info.plist").read_bytes() == (root / "built/Nexus.app/Contents/Info.plist").read_bytes()
+            wait(lambda: not (root / "home/.nexus-v2/ais-may-start").exists(), "v2 did not take the word that its AIs may start")
+            switch("go", 1, "v2 runs: quit it first") if not again else None
+            wait(lambda: held(root / "home/.nexus-v2/store"), "v2 was ended")
+            os.kill(int((root / "v2.pid").read_text()), signal.SIGTERM)
+            wait(lambda: not held(root / "home/.nexus-v2/store"), "v2 did not end")
+            v1_up()     # and this is the whole way back
+            print("ok   go" + (" again, into a new directory" if again else ", and v1 opened again after it"), flush=True)
     print("nexus_switch_test: passed")
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--way":
-        way(Path(sys.argv[2]), sys.argv[3], sys.argv[4:])
-    elif sys.argv[1] == "--hold":
-        os.environ["R"] = sys.argv[2]
-        if sys.argv[3] == "--later":
-            time.sleep(float(sys.argv[4]))
-            v2(Path(sys.argv[2]))
-        else:
-            hold(sys.argv[3], sys.argv[4], *sys.argv[5:])
+    if sys.argv[1] == "--hold":
+        hold(*sys.argv[2:4])
+    elif sys.argv[1] == "--way":
+        way(Path(sys.argv[2]), sys.argv[3])
     else:
-        main(*map(Path, sys.argv[1:5]), *sys.argv[5:])
+        main(*map(Path, sys.argv[1:5]))

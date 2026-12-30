@@ -1411,6 +1411,12 @@ std::size_t SeatEndpointManager::pump_pass() {
         std::vector<SeatStream> closed;
         progressed += ep.streams.pump(host, gap_ms, budget, closed);
         for (auto& gone : closed) close_stream(ep, gone);
+        // The harness's own, its sub-agents' or its batch's: v1 counts them all as one (tool_link.py opened, closed).
+        if (!closed.empty() && !ep.released && active_client_count(ep.session_id, false) == 0 && active_client_count(ep.session_id, true) == 0) {
+            const bool stalled = closed.back().err == SeatStream::Closed::stalled;
+            engine_.drivers().tools_connection_ended(
+                ep.session_id, stalled ? "the harness stopped reading its answers" : "the harness closed its end of it", stalled);
+        }
         if (had_budget && budget.spent()) pass_from_ = keys[(at + 1u) % keys.size()];
     }
 #endif

@@ -1850,7 +1850,7 @@ void HarnessAdapter::begin_turn_context(std::uint64_t p0_req_id, std::string_vie
     p0_req_id_ = p0_req_id;
     grok_stop_said_ = false;
     agy_reply_.turn_opened();
-    agy_cut_.clear();
+    agy_end_.clear();
     grok_refusal_.reset();
     grok_completion_refusal_.reset();
     if (harness_ == Harness::Claude || harness_ == Harness::Grok) {
@@ -2678,12 +2678,15 @@ std::string HarnessAdapter::encode_goal_query() const {
     return JsonValue(std::move(root)).dump();
 }
 
-std::string HarnessAdapter::encode_goal_command(std::string_view command) const {
+std::string HarnessAdapter::encode_goal_command(std::string_view command) {
     auto request = goal_.make_request(command);
     if (!request || request->first == "thread/goal/get") return {};
     JsonValue::Object root;
     root["jsonrpc"] = "2.0";
-    root["id"] = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision);
+    // The goal's revision as it was asked, which the answer is read by, then the request's own number.
+    goal_request_ = std::string(request->first == "thread/goal/set" ? kGoalSetId : kGoalClearId) + std::to_string(goal_.revision) +
+                    "-" + std::to_string(++goal_requests_);
+    root["id"] = goal_request_;
     root["method"] = request->first;
     root["params"] = std::move(request->second);
     return JsonValue(std::move(root)).dump();
@@ -2704,13 +2707,15 @@ bool HarnessAdapter::take_codex_goal_answer(const JsonValue& doc, std::vector<pr
             // A command refused leaves the goal as it was; why goes to the log (docs/goals.md).
             const JsonValue* error = doc.get("error");
             if (method != "thread/goal/get")
-                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : ""});
+                events_out.push_back(proto::Goal{"refused", error ? error->get_str("message").value_or("") : "", *id});
             return true;
         }
         if (method == "thread/goal/get" && result->get("goal") == nullptr) return true;
         bool changed = false;
         const std::uint64_t asked_at = std::strtoull(id->c_str() + head.size(), nullptr, 10);
         if (goal_.on_answer(method, *result, asked_at, &changed).is_ok() && changed) report_codex_goal(events_out);
+        else if (method != "thread/goal/get") events_out.push_back(proto::Goal{"answered", {}});
+        if (method != "thread/goal/get") std::get<proto::Goal>(events_out.back()).request = *id;
         return true;
     }
     return false;
@@ -2892,6 +2897,33 @@ bool HarnessAdapter::acp_prompt_usage(const JsonValue& usage, proto::Usage& out)
     return true;
 }
 
+bool HarnessAdapter::take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn,
+                                              std::vector<proto::DriverMessage>& events_out) {
+    if (harness_ != Harness::Codex || doc.get("id") || doc.get_str("method") != "mcpServer/startupStatus/updated") return false;
+    const JsonValue* params = doc.get("params");
+    if (!params || params->get_str("name") != "nexus" || params->get_str("status") != "failed" ||
+        (!vendor_sid_.empty() && params->get_str("threadId") != vendor_sid_)) {
+        return false;
+    }
+    std::string why = params->get_str("error").value_or("");
+    if (why.empty()) why = params->get_str("failureReason").value_or("");
+    why = without_keys(why);
+    if (why.size() > 600) {
+        std::size_t end = 600;
+        while (end > 0 && (static_cast<unsigned char>(why[end]) & 0xC0) == 0x80) --end;
+        why.resize(end);
+    }
+    while (!why.empty() && why.back() == ' ') why.pop_back();
+    proto::Error error;
+    if (active_turn != 0) error.turn = active_turn;
+    error.code = proto::ErrorCode::Harness;
+    error.cause = "Codex could not load the nexus toolbox" + (why.empty() ? std::string(".") : ": " + why);
+    error.fix = "Check the nexus tool server and restart the session.";
+    events_out.push_back(std::move(error));
+    tools_failed_ = true;
+    return true;
+}
+
 Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t active_turn,
                                         std::vector<proto::DriverMessage>& events_out,
                                         std::uint64_t now_ms, bool predates_prompt, bool stopped_children) {
@@ -2902,6 +2934,20 @@ Status HarnessAdapter::feed_vendor_line(std::string_view line, std::uint64_t act
         if (harness_ == Harness::Grok) grok_wake_after_turn(active_turn, events_out);
     }
     return read;
+}
+
+void HarnessAdapter::note_own_calls(const JsonValue& doc) {
+    if (harness_ != Harness::Codex) return;
+    const auto method = doc.get_str("method").value_or("");
+    const JsonValue* params = doc.get("params");
+    if (!params || vendor_sid_.empty() || params->get_str("threadId") != vendor_sid_) return;
+    if (method == "turn/started" || method == "turn/completed") return own_calls_.clear();
+    if (method != "item/started" && method != "item/completed") return;
+    const JsonValue* item = params->get("item");
+    if (!item || item->get_str("type") != "mcpToolCall") return;
+    const auto id = item->get_str("id").value_or("");
+    if (method == "item/started") own_calls_.insert(id);
+    else own_calls_.erase(id);
 }
 
 Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t active_turn,
@@ -2929,6 +2975,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         last_line_fault_ = VendorLineFault::NotObject;
         return Status::refused("vendor stream line must be a JSON object");
     }
+    note_own_calls(doc);
     // A guard's hook call Claude waits on (hook_calls.h): no event of the turn; the session manager has it judged.
     if (harness_ == Harness::Claude) {
         HookCall call;
@@ -3400,6 +3447,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                             if (doc.get_str("parent_tool_use_id").value_or("").empty()) {
                                 claude_runs_.tool_call(id, name, blk.get("input"));
                             }
+                            if (auto edit = claude_file_edit(name, blk.get("input")); edit && !id.empty()) claude_edits_[id] = std::move(*edit);
                             if (!id.empty() &&
                                 ((name == "Task" || name == "Agent") || (name == "Bash" && run_in_bg) || name == "Monitor")) {
                                 if (run_in_bg || name == "Monitor") claude_bg_tool_uses_.insert(id);
@@ -3424,6 +3472,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                         if (blk.get_str("type").value_or("") == "tool_result") {
                             if (auto tid = blk.get_str("tool_use_id"); tid && !tid->empty()) {
                                 const bool is_err = blk.get_bool("is_error").value_or(false);
+                                if (auto edit = claude_edits_.extract(*tid); !edit.empty() && !is_err) file_edits_.push_back(std::move(edit.mapped()));
                                 const bool was_bg_launch = claude_bg_tool_uses_.erase(*tid) > 0;
                                 if (!was_bg_launch || is_err) {
                                     if (record_child_end(*tid)) changed = true;
@@ -3750,13 +3799,15 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                     clear_antigravity_turn_children(&events_out);
                     turn_active_ = false;
                     active_mcp_calls_.clear();
-                    if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty()) {
-                        events_out.push_back(ended_early(active_turn, cut));
+                    const std::string end = std::exchange(agy_end_, {});
+                    const bool stopping = claude_stopping_turn_ == active_turn;
+                    if (!stopping && !end.empty() && end != "end_turn" && end != "cancelled") {
+                        events_out.push_back(ended_early(active_turn, end));
                         return Status::ok();
                     }
                     proto::Done dn;
                     dn.turn = active_turn;
-                    dn.outcome = proto::Outcome::Ok;
+                    dn.outcome = !stopping && end == "cancelled" ? proto::Outcome::Stopped : proto::Outcome::Ok;
                     events_out.push_back(std::move(dn));
                 }
                 return Status::ok();
@@ -3767,6 +3818,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 // What a step kept back is told first: words, or the notice that explains it (v1 update.release()).
                 if (end_agy_step(active_turn, now_ms, events_out)) return Status::ok();
                 ahead_ = false;
+                agy_end_ = "end_turn";
                 proto::Usage u;
                 const bool got_u = extract_error_usage(*error_obj, u);
                 if (!in_flight_steers_.empty()) {
@@ -4044,9 +4096,9 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
                 } else if (p0_req_id_ != 0 && num_id.has_value() && *num_id == p0_req_id_) {
                     agy_last_prompt_end_ = *num_id;
                     ahead_ = false;
-                    // v1 waits for the messages it was given meanwhile, and then fails the turn for it (backends.py:2718,
-                    // 2738: steered_end before the prompt's own stopReason).
-                    if (*stop_reason != "end_turn" && *stop_reason != "cancelled") agy_cut_ = *stop_reason;
+                    // v1 waits for the messages it was given meanwhile, and then ends the turn as this says, whatever
+                    // their own answers say (backends.py:2718, 2738: steered_end before the prompt's own stopReason).
+                    agy_end_ = *stop_reason;
                     if (!in_flight_steers_.empty()) {
                         (void)seal_text_block(active_turn, events_out);
                         prompt_generating_ = true;
@@ -4075,7 +4127,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
             (void)seal_text_block(active_turn, events_out);
             turn_active_ = false;
             active_mcp_calls_.clear();
-            if (const std::string cut = std::exchange(agy_cut_, {}); !cut.empty() && *stop_reason != "cancelled") stop_reason = cut;
+            if (const std::string end = std::exchange(agy_end_, {}); !end.empty() && claude_stopping_turn_ != active_turn) stop_reason = end;
             if (*stop_reason != "end_turn" && *stop_reason != "cancelled") {
                 // Cut by a token or request limit, or refused: what was said stands, and the turn is no success (v1
                 // backends.py:2738-2739).
@@ -4102,6 +4154,7 @@ Status HarnessAdapter::read_vendor_line(std::string_view line, std::uint64_t act
         return Status::ok();
     }
 
+    if (take_codex_tools_failure(doc, active_turn, events_out)) return Status::ok();
     if (params && take_own_turn_line(method, *params, line, active_turn, events_out)) return Status::ok();
     if (harness_ == Harness::Codex && params && !vendor_sid_.empty() && params->get_str("threadId") == vendor_sid_ &&
         (method == "item/started" || method == "item/completed")) {

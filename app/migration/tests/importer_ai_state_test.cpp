@@ -207,8 +207,9 @@ void whole() {
               "the kinds of friend notes alder has off, not the one it turned on again");
     }
     const std::string said = notices_of(rep, "session_facts");
-    check(said.find("name of 1") != std::string::npos && said.find("1 AI has turned off") != std::string::npos,
-          "and the receipt says v2 reads neither: " + said);
+    check(said == "when 1 archived session was put away is kept, and v2 does not show it\n" || said == "when 1 archived session was put away is kept, and v2 does not show it",
+          "and only what v2 does not read is said: " + said);
+    check(notices_of(rep, "own_work").empty(), "of the ledger, which nexus_own reads, nothing: " + notices_of(rep, "own_work"));
     check(said.find(kFixtureGoal) == std::string::npos, "without the goal's text");
 
     // released, birch's driver having been started on the import by a v2 that was killed

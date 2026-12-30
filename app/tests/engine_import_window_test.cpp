@@ -13,6 +13,8 @@
 //   typed_since     text typed in v1's window after the import is a notice of the release
 //   damaged         files v1 would not read are left, each with a notice, and the import goes on
 //   not_given       with no --client: nothing written, one notice a kind
+#include "app/drivers/session_record.h"
+#include "app/migration/importer_v1_state.h"
 #include "app/bus/types.h"
 #include "app/drivers/sessions.h"
 #include "app/engine/composer_checkpoint.h"
@@ -148,11 +150,11 @@ void as_he_left_it() {
     ae::ComposerCheckpoint::Snapshot typed;
     ae::ComposerCheckpoint drafts(to + "/l6-composers.bin");
     check(drafts.load(typed).ok() && typed.drafts.size() == 2, "the drafts of two conversations load");
-    const std::string alder = "The other gate?\n\nand its\nhinge\n\n\nKept one.";
+    const std::string alder = "and its\nhinge\n\n\nKept one.";
     check(typed.drafts[1].text == alder && typed.drafts[1].caret == alder.size() &&
-              typed.drafts[1].selection_anchor == alder.size(),
-          "alder's prompt has the held message, the draft and the kept one: " + typed.drafts[1].text);
-    check(typed.drafts[2].text == "Hello bir", "birch's has its draft");
+              typed.drafts[1].selection_anchor == alder.size() && typed.drafts[1].held_text == "The other gate?",
+          "alder's prompt has the draft and the kept one, and the held message is held: " + typed.drafts[1].text);
+    check(typed.drafts[2].text == "Hello bir" && typed.drafts[2].held_text.empty(), "birch's has its draft");
     check(selected(to) == 2, "birch's tab is selected");
     ae::TabOrder order(to + "/tab-order.txt");
     std::vector<aw::TabState> tabs{tab(11, 1, "alder"), tab(12, 2, "birch")};
@@ -165,7 +167,7 @@ void as_he_left_it() {
     check(said.find("no open conversation is not carried (cedar)") != std::string::npos &&
               said.find("1 unsent text typed in a window linked to another server") != std::string::npos &&
               said.find("hide-mode.txt") != std::string::npos && said.find("order of the tabs") == std::string::npos &&
-              said.find("1 /quiet or /loud choice not carried") != std::string::npos && said.find("text size is carried") != std::string::npos && said.find("primary") == std::string::npos,
+              said.find("1 /quiet or /loud choice not carried") != std::string::npos && said.find("text size") == std::string::npos && said.find("primary") == std::string::npos,
           "what is left is named: " + said);
     check(said.find("Hm.") == std::string::npos && said.find("There") == std::string::npos, "without his words");
 }
@@ -253,6 +255,95 @@ void of_one_other_server() {
               typed.drafts[1].text == "Not here.\n\nNor this.",
           "with no server named, the only one there is is this one");
     check(said.find("names no server") != std::string::npos, "and that is said: " + said);
+}
+
+// The same words held and typed again are two messages; only a saved draft that is in the kept one already is not joined to it.
+void said_twice() {
+    const auto of = [](const std::string& held, const std::string& draft, const std::string& kept) {
+        TempDir t;
+        mig::testing::fixture_put(t.path + "/client/composers.txt", "nexus composers 1\ncomposer localhost alder " + std::to_string(held.size()) +
+                                                                       " " + std::to_string(draft.size()) + "\n" + held + "\n" + draft + "\n");
+        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt",
+                                  kept.empty() ? "nexus kept drafts 2\n"
+                                               : "nexus kept drafts 2\ndraft localhost alder " + std::to_string(kept.size()) + "\n" + kept + "\n");
+        (void)t.import();
+        ae::ComposerCheckpoint::Snapshot typed;
+        check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok(), "what was typed loads");
+        return typed.drafts[1];
+    };
+    auto d = of("yes", "yes", "");
+    check(d.held_text == "yes" && d.text == "yes", "held and typed: both");
+    d = of("yes", "", "yes");
+    check(d.held_text == "yes" && d.text == "yes", "held and kept: both");
+    d = of("", "yes", "yes");
+    check(d.held_text.empty() && d.text == "yes", "saved and kept: one, as v1");
+    d = of("", "the gate", "Look at the gate again");
+    check(d.text == "Look at the gate again", "a saved draft that is in the kept one, as v1: " + d.text);
+    d = of("", "One", "Two");
+    check(d.text == "One\n\nTwo", "else the saved one first: " + d.text);
+}
+
+// A goal whose conversation does not go on: its words are in that tab's prompt, not sent, when nothing was typed there. A draft is not
+// touched, whatever it is: then the goal is the last line of the conversation. The notice says which.
+void goal_in_the_prompt() {
+    const std::string picture = "Look at this\n/made/up/client/pictures/gate.png";
+    for (const std::string& typed_there : {std::string(), std::string("Wait for the logs"), std::string("/goal Paint it"), std::string("/model"), picture}) {
+        TempDir t;
+        auto st = mig::testing::fixture_store_whole();
+        st.sessions[2].info.goal = "Mend the fence.";
+        fs::remove_all(t.path + "/v1");
+        mig::testing::make_v1_whole(t.path + "/v1", st);
+        fs::remove(t.path + "/client/composers.txt");
+        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt", "nexus kept drafts 2\n" + (typed_there.empty() ? std::string()
+                                      : "draft localhost birch " + std::to_string(typed_there.size()) + "\n" + typed_there + "\n"));
+        const auto rep = t.import();
+        ae::ComposerCheckpoint::Snapshot typed;
+        check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts.size() == 1, "what was typed loads");
+        check(typed.drafts[2].held_text.empty() && typed.drafts[2].text == (typed_there.empty() ? "/goal Mend the fence." : typed_there),
+              "birch's prompt, where stood \"" + typed_there + "\": " + typed.drafts[2].text);
+        auto os = store::make_os_fs();
+        std::unique_ptr<store::Store> v2;
+        store::OpenOptions opts;
+        opts.create_if_missing = false;
+        opts.read_only = true;
+        nexus::app::drivers::SessionSnapshot birch;
+        const auto rec = store::Store::open(*os, t.path + "/v2/store", opts, v2).is_ok() ? nexus::app::drivers::whole_session_record(*v2, "2") : std::nullopt;
+        check(rec && nexus::app::drivers::decode_session_record(store::ByteSpan(rec->value), birch).is_ok() && !birch.transcript.empty(), "birch's session reads");
+        const bool line = !birch.transcript.empty() && birch.transcript.back().text == std::string(mig::kGoalNotCarried) + "Mend the fence." &&
+                          birch.transcript.back().kind == nexus::app::drivers::SessionSnapshot::TranscriptItem::Kind::Notice;
+        check(line != typed_there.empty() && birch.queue.empty() && birch.goal.empty(), "the goal is a line of the conversation only then, and nothing is sent");
+        const std::string said = notices_of(rep, "sessions");
+        check(said.find("session 2 of birch: its goal was held") != std::string::npos && said.find("fence") == std::string::npos &&
+                  (said.find("Enter sets it again") != std::string::npos) == typed_there.empty() &&
+                  (said.find("type /goal with them") != std::string::npos) != typed_there.empty(), "the notice says which: " + said);
+    }
+}
+
+// The window is linked to another machine's server, whose AIs have the names of this one's.
+void linked_elsewhere() {
+    TempDir t;
+    mig::testing::fixture_put(t.path + "/client/config", "server garden\n");
+    mig::testing::fixture_put(t.path + "/client/composers.txt",
+                              "nexus composers 1\ncomposer garden alder 0 6\n\nThere.\ncomposer localhost birch 0 5\n\nHere.\n");
+    mig::testing::fixture_put(t.path + "/client/kept-drafts.txt", "nexus kept drafts 2\ndraft garden birch 9\nNor this.\n");
+    std::string said = notices_of(t.import(), "window");
+    ae::ComposerCheckpoint::Snapshot typed;
+    check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts.size() == 1 && typed.drafts[2].text == "Here.",
+          "only what was typed to this server's AIs is in their prompts");
+    check(said.find("linked to garden, which is not this machine: 2 unsent texts") != std::string::npos && said.find("There.") == std::string::npos,
+          "and the rest is named: " + said);
+    // This machine by its own name.
+    char host[256] = {};
+    check(::gethostname(host, sizeof(host) - 1) == 0 && host[0] != 0, "this machine has a name");
+    TempDir own;
+    mig::testing::fixture_put(own.path + "/client/config", "server " + std::string(host) + "\n");
+    mig::testing::fixture_put(own.path + "/client/composers.txt", "nexus composers 1\ncomposer " + std::string(host) + " alder 0 5\n\nMine.\n");
+    fs::remove(own.path + "/client/kept-drafts.txt");
+    said = notices_of(own.import(), "window");
+    typed = {};
+    check(ae::ComposerCheckpoint(own.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts[1].text == "Mine." &&
+              said.find("not this machine") == std::string::npos,
+          "a window that names this machine is this server's: " + said);
 }
 
 void v1s_own(const std::string& recorded) {
@@ -410,6 +501,9 @@ int main(int argc, char** argv) {
     as_he_left_it();
     quiet();
     of_one_other_server();
+    said_twice();
+    linked_elsewhere();
+    goal_in_the_prompt();
     v1s_own(argv[1]);
     dashboards();
     older_files();

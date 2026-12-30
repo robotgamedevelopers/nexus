@@ -143,8 +143,6 @@ def event(state, event, layer = {}):
         return [{"do": "select_tab", "id": "2"}]
     return []
 
-def with_error(view, error, layer = {}):
-    return {"kind": "panel", "key": view["key"] + " | " + error}
 )STAR";
 
 // The key left of the space bar (app/engine/window_keys.h).
@@ -295,13 +293,14 @@ void failures_keep_the_window() {
     // An edit that does not compile.
     rig.write("def broken(:\n");
     rig.compile();
-    check(rig.paint() && has(rig.painter->shown, "EDIT ada 1 | "), "the last good window, and why: " + rig.painter->shown);
+    const auto good = rig.painter->shown;
+    check(rig.paint() && rig.painter->shown == good && rig.host.stands_in(), "the last good window, as it was: " + rig.painter->shown);
     const auto frames = rig.host.frame_calls();
     for (int tick = 0; tick < 10; ++tick) check(rig.paint(), "a failing window still paints");
     check(rig.host.frame_calls() == frames, "and a failure is not asked again until something changes");
     rig.write(kGame);
     rig.compile();
-    check(rig.paint() && !has(rig.painter->shown, " | "), "the line goes when the script is mended");
+    check(rig.paint() && !rig.host.stands_in(), "the window is its own again when the script is mended");
 
     // A view that fails to run, and a tree the engine refuses, each on a state only they fail on.
     for (const char* title : {"crash", "refuse"}) {
@@ -312,10 +311,10 @@ void failures_keep_the_window() {
         other.tab(2, title);
         (void)other.shell.select_tab(1, 0.0);
         check(other.paint(), "a good window first");
+        const auto before = other.painter->shown;
         check(other.shell.tab_strip().move_tab(2, 0).is_ok(), "the tab it fails on comes first");
-        check(other.paint() && has(other.painter->shown, "EDIT ada 1 | ") &&
-                  has(other.painter->shown, title == std::string("crash") ? "cannot draw this" : "does not draw"),
-              std::string(title) + ": the last good window, and why: " + other.painter->shown);
+        check(other.paint() && other.painter->shown == before && other.host.stands_in() && other.host.lines_said() == 1,
+              std::string(title) + ": the last good window, and why in the log: " + other.painter->shown);
     }
 }
 
@@ -371,14 +370,14 @@ void events_and_actions() {
 
     rig.painter->says = {R"({"kind":"broken"})"};
     check(rig.press(), "an event the game fails on");
-    check(rig.paint() && has(rig.painter->shown, "EDIT ada 2 | ") && has(rig.painter->shown, "cannot be answered"),
-          "the last good window, and why: " + rig.painter->shown);
+    check(rig.paint() && has(rig.painter->shown, "\"EDIT ada 2\"") && rig.host.stands_in() && rig.host.lines_said() == 1,
+          "the last good window, and why in the log: " + rig.painter->shown);
     rig.painter->says = {R"({"kind":"other"})"};
-    check(rig.press() && rig.paint() && !has(rig.painter->shown, " | "), "the line goes with the next event that works");
+    check(rig.press() && rig.paint() && !rig.host.stands_in(), "its own again with the next event that works");
     rig.painter->says = {R"({"kind":"broken"})"};
-    check(rig.press() && rig.paint() && has(rig.painter->shown, " | "), "it fails again");
+    check(rig.press() && rig.paint() && rig.host.stands_in(), "it fails again");
     rig.compile();
-    check(rig.paint() && !has(rig.painter->shown, " | "), "and the line goes with the script's next edit");
+    check(rig.paint() && !rig.host.stands_in(), "and its own with the script's next edit");
 
     // A key: the elements, then the game's bindings, then the node with the keyboard, then the hand-drawn window.
     rig.painter->takes = false;
@@ -666,7 +665,7 @@ void cards() {
     check(!rig.key(0xFFC3u) && !rig.shell.painter_cards(), "a key its script fails on");
     check(!rig.paint() && !rig.key(13), "is the hand-drawn card's, and so is the next");
     (void)rig.shell.cancel_secret_dialog(false);   // answered there
-    check(rig.paint() && has(rig.painter->shown, " | "), "and the window says why once the card is gone");
+    check(rig.paint() && rig.host.stands_in(), "and the last good window is there once the card is gone");
 
     // The help sheet, which has no hand-drawn one, closes when its script fails, on a key or in drawing it: it does not
     // come and go, and the key goes no further.

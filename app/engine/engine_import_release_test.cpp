@@ -22,6 +22,8 @@
 #include "app/migration/tests/importer_v1_fixture.h"
 #include "app/store/store.h"
 #include "app/store/fs.h"
+#include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 #include "app/tests/claude_token_fixture.h"
 
 #include <algorithm>
@@ -159,6 +161,7 @@ done
     nexus::app::bus::ManualClock clock(t0 + 90'000);  // no real time: the clock is an argument
     nexus::app::engine::EngineConfig cfg;
     cfg.state_dir = to;
+    cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
     cfg.clock_override = &clock;
     nexus::app::engine::UnifiedServerEngine eng(cfg);
     const auto st = eng.open(false);
@@ -182,8 +185,8 @@ done
         const auto* alder = eng.drivers().session("1");
         check(alder != nullptr && alder->queue.size() == 1 && alder->queue[0].text == "And the gate?",
               "alder's queue is the person's prompt");
-        check(alder != nullptr && items_with(*alder, held_text) == 0 && items_with(*alder, held_prompt) == 0,
-              "the held message has no entry until it is given");
+        check(alder != nullptr && items_with(*alder, held_text) == 1 && items_with(*alder, held_prompt) == 0,
+              "the held message has its entry before it is given, as in v1");
 
         // No released timer before its time.
         (void)eng.tick_bus();
@@ -227,6 +230,11 @@ done
                 return it.text.find(mig::testing::kHeldMessageId) != std::string::npos || it.text == held_text;
             });
             check(entries == 1, "and the transcript holds exactly one entry for it (" + std::to_string(entries) + ")");
+            std::uint64_t open_turn = 0;
+            std::vector<nexus::app::sync::SyncedTranscriptEntry> given;
+            check(nexus::app::sync::read_session_transcript(eng.store(), 1, open_turn, given) &&
+                      std::count_if(given.begin(), given.end(), [&](const auto& e) { return e.text == held_text; }) == 1,
+                  "and a window is given it once");
         }
 
         // The released timer fires at its time, to alder's session 1.

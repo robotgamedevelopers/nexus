@@ -489,6 +489,35 @@ void a_wake_carries_the_notes() {
     }
 }
 
+// News nobody asked for is not kept as the person's prompt is: refused by the driver it opens nothing, waits in no queue, shows
+// nothing, and stays with the bus, which gives it once when the driver takes it.
+void refused_news_opens_nothing() {
+    friends_rig::Rig rig;
+    rig.add("ada");
+    rig.observe();
+    rig.add("cy");
+    rig.observe();
+    rig.clock.advance(2 * bus::kCoalesceMs);
+    const auto written = rig.log("ada").written.size();
+    rig.log("ada").refuse_writes = true;
+    for (int i = 0; i < 3; ++i) {
+        check(rig.wake_one().empty(), "refused news wakes nobody");
+        rig.poll("ada");
+        const auto& s = rig.snap("ada");
+        check(s.open_turn == 0 && s.queue.empty() && s.transcript.empty() && !s.wake_pending && s.held_wake.empty(),
+              "it opens no turn, waits in no queue and shows nothing");
+        check(rig.sessions->shown_activity(rig.id("ada"), rig.clock.now_ms()) == drivers::SessionActivity::Idle,
+              "and she is not shown at work");
+        rig.clock.advance(1'000);
+    }
+    check(rig.log("ada").written.size() == written, "nothing was written");
+    check(!rig.mail->friend_notes_ready("ada").notes.empty(), "the bus still holds it");
+    rig.log("ada").refuse_writes = false;
+    check(rig.wake_one() == "ada" && rig.snap("ada").open_turn != 0, "it goes once the driver takes it");
+    check(rig.log("ada").written.size() == written + 1 && has(rig.log("ada").written.back(), "cy"), "once");
+    check(rig.wake_one().empty() && rig.mail->friend_notes_ready("ada").notes.empty(), "and is given");
+}
+
 // A usage report in a harness's meter counts as any other.
 void a_meters_quota_is_a_report() {
     friends_rig::Rig rig;
@@ -601,6 +630,7 @@ int main() {
     a_turn_carries_the_latest_news();
     a_restarted_ai_is_still_stopped();
     a_wake_carries_the_notes();
+    refused_news_opens_nothing();
     a_meters_quota_is_a_report();
     nexus_says_what_it_ended();
     a_kind_turned_off_stays_off();

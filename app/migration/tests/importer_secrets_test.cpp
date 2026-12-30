@@ -383,6 +383,108 @@ void carried() {
     check(tree_hash(v1) == v1_before && tree_hash(home + "/.config") == login_before, "v1 is byte for byte as it was");
 }
 
+// The login's store goes to every AI that is admin, and to the server whether one is or not.
+void admins() {
+    TempDir t;
+    int n = 0;
+    const auto with = [&](const std::string& ais, const std::function<void(const std::string&, const ImportReport&)>& look) {
+        const std::string home = t.path + "/home" + std::to_string(++n), v1 = home + "/v1", to = home + "/v2";
+        make_v1(v1);
+        make_login(home);
+        put(v1 + "/nexus-config/ais.json", ais);
+        ImportReport rep;
+        const Status st = import(v1, home, to, rep);
+        check(st.ok(), "the import succeeds: " + st.message);
+        const auto server = seat(to, "server");
+        check(server.count("GARDEN_TOKEN") == 1 && server.count("FENCE_PASSWORD") == 1 && server.count("SHED_KEY") == 1, "the server's seat has the store");
+        check(seat(to, "birch").at("MOX_BIRCH") == fx::kMailboxPassword, "birch has its mailbox's secret");
+        look(to, rep);
+    };
+    with("{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"],\"admin\":true},"
+         "{\"name\":\"birch\",\"accounts\":[\"codex-main\"],\"admin\":true}]}\n",
+         [&](const std::string& to, const ImportReport&) {
+             for (const char* who : {"alder", "birch"}) {
+                 const auto s = seat(to, who);
+                 check(s.count("GARDEN_TOKEN") == 1 && s.count("SHED_KEY") == 1, std::string(who) + " is admin and has the store");
+             }
+         });
+    with("{\"version\":2,\"ais\":[{\"name\":\"alder\",\"accounts\":[\"acct-north\"]},{\"name\":\"birch\",\"accounts\":[\"codex-main\"]}]}\n",
+         [&](const std::string& to, const ImportReport& rep) {
+             check(seat(to, "birch").count("GARDEN_TOKEN") == 0 && noticed(rep, "no AI is admin"), "no AI has the store when none is admin, and it is said");
+         });
+}
+
+// Each secret credentials.json names for a call of an AI's is in the vault where v2 looks: said by the import and before it, with v1
+// running, by names alone.
+void names_of_credentials() {
+    TempDir t;
+    const std::string home = t.path + "/home", v1 = home + "/v1";
+    make_v1(v1);
+    make_login(home);
+    const auto with = [&](const std::string& text, const std::string& want, const std::string& never = std::string()) {
+        put(v1 + "/nexus-config/credentials.json", text);
+        const std::string before = tree_hash(home);
+        std::vector<std::string> lines;
+        const Status st = check_secret_names(v1, home, lines);
+        std::string said;
+        for (const auto& line : lines) said += line + "\n";
+        check(st.ok() && said == want, "before the import: " + st.message + said);
+        check(tree_hash(home) == before, "nothing is written");
+        ImportReport rep;
+        static int n = 0;
+        const Status in = import(v1, home, t.path + "/v2-" + std::to_string(++n), rep);
+        check(in.ok() && (want.empty() ? !noticed(rep, "credentials.json names") : noticed(rep, want.substr(0, want.find('\n')))), "the import: " + in.message);
+        check(never.empty() || (said.find(never) == std::string::npos && !noticed(rep, never)), "what may be a secret is not repeated");
+    };
+    const std::string tables = "{\"logins\":{\"team\":{\"account\":\"team\",\"secret\":\"GARDEN_TOKEN\"},\"lost\":{\"account\":\"lost\",\"secret\":\"LOST_TOKEN\"},"
+                               "\"odd\":{\"account\":\"odd\",\"secret\":\"ghp_madeUp0123\"}},"
+                               "\"identities\":{\"fleet\":{\"secret\":\"SHED_KEY\"},\"old\":{\"secret\":\"OLD_KEY\"}},";
+    const std::string after = ", which no store of v1's server has: v1 already refuses what needs it\n";
+    with(tables + "\"default\":{\"github\":\"team\",\"ssh\":[\"fleet\"]}}", "");
+    with(tables + "\"default\":{\"github\":\"lost\",\"ssh\":[\"fleet\"]},\"ais\":{\"birch\":{\"ssh\":[\"old\"]}}}",
+         "nexus-config/credentials.json names LOST_TOKEN for alder, birch (GitHub login lost)" + after +
+             "nexus-config/credentials.json names OLD_KEY for birch (ssh identity old)" + after);
+    with(tables + "\"default\":{\"github\":\"team\"},\"ais\":{\"birch\":{\"github\":\"odd\"}}}",
+         "nexus-config/credentials.json names what stands there for a secret's name (not repeated) for birch (GitHub login odd)" + after, "ghp_");
+
+    // A mailbox, a bot and an account whose secret v1 lacks are said before the import too.
+    put(v1 + "/nexus-config/credentials.json",
+        "{\"mail\":{\"box\":{\"secret\":\"MOX_LOST\"}},\"discord\":{\"bot\":{\"secret\":\"DISCORD_LOST\"}},\"bsky\":{\"sky\":{\"secret\":\"BSKY_LOST\"}},"
+        "\"ais\":{\"birch\":{\"mail\":\"box\",\"discord\":\"bot\",\"bsky\":\"sky\"}}}");
+    std::vector<std::string> lacking;
+    const Status none_there = check_secret_names(v1, home, lacking);
+    check(none_there.ok() && lacking.size() == 3, "three services without a secret in v1: " + std::to_string(lacking.size()) + none_there.message);
+    for (const char* service : {"mail", "discord", "bsky"}) {
+        check(std::any_of(lacking.begin(), lacking.end(), [&](const std::string& l) { return l.find(std::string("birch's ") + service + " entry") == 0; }),
+              std::string(service) + " is named with its AI");
+    }
+
+    // One v1 has and the vault would not.
+    std::vector<std::string> lines;
+    const std::vector<CredentialName> names = {{"alder", "GitHub login team", "GARDEN_TOKEN", "server", true},
+                                               {"birch", "GitHub login team", "GARDEN_TOKEN", "server", true},
+                                               {"birch", "its mail entry", "MOX_BIRCH", "birch", true},
+                                               {"birch", "ssh identity old", "OLD_KEY", "server", false}};
+    Status st = credential_names_there(names, [](const std::string& seat, const std::string& name) { return seat == "birch" || name == "OLD_KEY"; }, lines);
+    check(st.code == StatusCode::Refused && lines.empty() && st.message.find("GARDEN_TOKEN for alder, birch (GitHub login team)") != std::string::npos &&
+              st.message.find("MOX_BIRCH") == std::string::npos,
+          "the import lost it: its name and its AIs: " + st.message);
+    st = credential_names_there(names, [](const std::string& seat, const std::string&) { return seat == "server"; }, lines);
+    check(st.code == StatusCode::Refused && st.message.find("MOX_BIRCH for birch") != std::string::npos, "in another seat than its AI's: " + st.message);
+
+    put(v1 + "/nexus-config/credentials.json", "{\"logins\":");
+    st = check_secret_names(v1, home, lines);
+    ImportReport none;
+    check(st.code == StatusCode::Refused && st.message.find("credentials.json does not parse") != std::string::npos && !import(v1, home, t.path + "/v2-none", none).ok(),
+          "one that does not parse refuses: " + st.message);
+    put(v1 + "/nexus-config/credentials.json", "{}");
+
+    // A store that does not open is found before v1 is ended, too.
+    put(home + "/.config/nova-secrets/nexus-server.key", classic_key(fx::kClassicKeyHex));
+    st = check_secret_names(v1, home, lines);
+    check(st.code == StatusCode::Refused && st.message.find("nexus-server.yaml does not open") != std::string::npos, "a store with another key: " + st.message);
+}
+
 void running_v1() {
     TempDir t;
     const std::string home = t.path + "/home", v1 = home + "/v1", to = home + "/v2";
@@ -656,6 +758,8 @@ void release_sees() {
 
 int main() {
     carried();
+    admins();
+    names_of_credentials();
     running_v1();
     refusals();
     no_server_key();

@@ -13,10 +13,13 @@
 //                           Hub::deliverBus sends its mail) keeps its account while ais.json lists it for the AI, and
 //                           else takes the one ais.json gives it, with its harness: what the engine starts that AI's
 //                           driver on (engine.cpp provision_primary_drivers).
-//   the transcript          each entry with its time (at_ms): the person's (0) is a prompt that opens a turn; a bus
-//                           message (5) is a peer prompt that opens a turn, its text as v1 showed it; the AI's (1) is
-//                           its text; a notice (2), a tool line (3) and any kind v1 did not know are notices (v1 shows
-//                           an unknown kind as a notice, src/server/durable.cpp).
+//   the transcript          each entry as what it is, with its time (at_ms) and its marks (peer, answer, continues,
+//                           compaction, where its detail and an account's email end): the person's (0) is a prompt that
+//                           opens a turn unless the AI's words go on after it; another AI's message (5) is a Bus entry, its text as v1 showed it (the sender's
+//                           line, then the message), which opens a turn unless it came into one; the AI's (1), a
+//                           notice (2) and a tool line (3) are that in the turn. Any kind v1 did not know is a notice, as v1
+//                           shows it (src/server/durable.cpp). What a message's AI was given of it (bus_prompt) v2
+//                           keeps with the bus's record of the message (importer_bus_messages.cpp), not here.
 //   v1's server id          made from v1's notes epoch; a v1 with no epoch gets a minted one, reported as a notice
 //                           (importer_v1_state.h).
 //   what v1 still owes      v1's open turn (its number and the continuation prompt), the prompts waiting for its
@@ -73,6 +76,7 @@
 #include <algorithm>
 #include <charconv>
 #include <map>
+#include <numeric>
 #include <set>
 #include <utility>
 
@@ -85,9 +89,19 @@ namespace drivers = nexus::app::drivers;
 namespace sync = nexus::app::sync;
 
 constexpr std::string_view kKind = "sessions";
-const store::SchemaVersion kPendingSchema{1, 1, 1};
+const store::SchemaVersion kPendingSchema{1, 2, 1};
 
 using Item = drivers::SessionSnapshot::TranscriptItem;
+
+// Whether the message, or the person's words, at `i` were taken into the turn that ran: the AI's next words go on the block they
+// cut, or a message's are no peer talk though it came in the person's turn (v1 src/sync/sessions.h SessionEntry continues, peer).
+bool came_into_turn(const std::vector<V1Entry>& entries, std::size_t i, bool persons_turn) {
+    if (entries[i].kind == 5 && persons_turn && !entries[i].peer) return true;
+    for (std::size_t n = i + 1; n < entries.size(); ++n) {
+        if (entries[n].kind == 1) return entries[n].continues;
+    }
+    return false;
+}
 
 // v1's transcript as the v2 driver keeps one, since the last /clear, with each entry's time; `turns` is the last turn it
 // opened.
@@ -95,25 +109,43 @@ std::vector<Item> transcript_of(const std::vector<V1Entry>& entries, std::uint64
     std::vector<Item> out;
     out.reserve(entries.size());
     turns = 0;
+    bool persons_turn = false;
     for (std::size_t i = v1_context_start(entries); i < entries.size(); ++i) {
         const V1Entry& e = entries[i];
         Item it;
         it.text = e.text;
         it.peer = e.peer;
         it.at_ms = e.at_ms;
+        it.answer = e.answer;
+        it.continues = e.continues;
+        it.compaction = e.compaction;
+        // A mark past the text's end marks nothing (v1 src/server/durable.cpp).
+        if (e.detail_start <= it.text.size()) it.detail_start = e.detail_start;
+        if (e.account_email_end <= it.text.size()) it.account_email_end = e.account_email_end;
         switch (e.kind) {
             case 0:
                 it.kind = Item::Kind::UserPrompt;
                 it.peer = false;
-                it.turn = ++turns;
+                if (turns == 0 || !came_into_turn(entries, i, persons_turn)) ++turns;
+                it.turn = turns;
+                persons_turn = true;
                 break;
             case 5:
-                it.kind = Item::Kind::UserPrompt;
-                it.peer = true;
-                it.turn = ++turns;
+                it.kind = Item::Kind::Bus;
+                it.source = bus::envelope_id(e.bus_prompt);
+                if (turns == 0 || !came_into_turn(entries, i, persons_turn)) {
+                    ++turns;
+                    persons_turn = false;
+                }
+                it.turn = turns;
                 break;
             case 1:
                 it.kind = Item::Kind::AiText;
+                it.block_known = !e.continues;
+                it.turn = turns;
+                break;
+            case 3:
+                it.kind = Item::Kind::Tool;
                 it.turn = turns;
                 break;
             default:
@@ -175,13 +207,30 @@ public:
         read_notices_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
         if (!store_.present) return Status::Ok();
+        if (store_.log_held_by_snapshot) {
+            read_notices_.push_back("v1's store/log is damaged inside what its store/snapshot holds: taken from the snapshot, as v1 does. "
+                                    "Nothing is lost");
+        } else if (store_.cut_tail_bytes != 0) {
+            read_notices_.push_back("v1's store/log ends in " + std::to_string(store_.cut_tail_bytes) +
+                                    " bytes that are no whole record, as after a crash: they are left out, as v1 does");
+        }
         V1NotesState notes;
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
         if (const Status st = read_v1_roster(v1, kKind, roster_, has_roster_); !st.ok()) return st;
-        for (const auto& [id, entries] : store_.of_no_ai) {
-            read_notices_.push_back(kCameWithout + std::string("session ") + std::to_string(id) + (id == 0 ? " has no number" : " names no AI") +
-                                    ", so no AI can show it: its " + std::to_string(entries) + " entries stay in v1");
+        for (const auto& [id, all] : store_.of_no_ai) {
+            // Everything it has, for the comparison counts it all (app/tests/engine_import_accept.cpp no_ai).
+            std::string has = std::to_string(all.entries) + (all.entries == 1 ? " entry" : " entries");
+            const auto also = [&](std::size_t n, const std::string& one) {
+                if (n != 0) has += ", " + std::to_string(n) + " " + one + (n == 1 ? "" : "s");
+            };
+            also(all.prompts, "unsent prompt");
+            also(all.messages, "message");
+            also(all.open_turn, "open turn");
+            also(all.goal, "goal");
+            also(all.ended_work, "notice");
+            read_notices_.push_back(kCameWithout + std::string("session ") + std::to_string(id) + kOfNoAi + ", so no AI can show it: all it has stays in v1: " + has +
+                                    (all.messages != 0 ? " (messages it was not given)" : "") + (all.ended_work ? " (the notice is of ended work)" : ""));
         }
         for (auto it = store_.sessions.begin(); it != store_.sessions.end();) {
             V1Session& s = it->second;
@@ -196,18 +245,38 @@ public:
         }
         if (store_.sessions.empty()) return Status::Ok();
         if (const Status st = plan_vendor_homes(v1, store_, has_roster_ ? &roster_ : nullptr, homes_); !st.ok()) return st;
+        std::size_t cleared = 0, tabs = 0;
+        std::string which;
         for (auto& [id, s] : store_.sessions) {
             const std::size_t shown = v1_context_start(s.transcript);
+            // v1's server drops them as it opens its store, and has nothing left that shows them (v1.0.80 src/server/durable.cpp:94).
+            const auto before = static_cast<std::size_t>(std::count_if(s.transcript.begin(), s.transcript.begin() + static_cast<std::ptrdiff_t>(shown),
+                                                                       [](const V1Entry& e) { return e.kind != kV1ContextBoundary; }));
+            if (before != 0) {
+                cleared += before;
+                ++tabs;
+                which += (which.empty() ? "" : ", ") + v1_tab(id, s.info) + " " + std::to_string(before);
+            }
             for (std::size_t i = shown; i < s.transcript.size(); ++i) {
                 std::string& text = s.transcript[i].text;
                 if (text.size() <= kCutAt) continue;
-                read_notices_.push_back(std::string(kCameWithout) + "session " + std::to_string(id) + " of " + s.info.ai_name + ": its entry " +
-                                        std::to_string(i + 1 - shown) + " is " + std::to_string(text.size()) + " bytes, and comes with its beginning");
+                read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftCut + ": number " + std::to_string(i + 1 - shown) + ", of " +
+                                        std::to_string(text.size()) + " bytes. All of it stays in v1's store");
                 text = cut_entry(text);
             }
         }
+        if (cleared != 0) {
+            read_notices_.push_back(kCameWithout + std::to_string(cleared) + (cleared == 1 ? " entry" : " entries") + kLeftCleared + std::to_string(tabs) +
+                                    (tabs == 1 ? " tab" : " tabs") + ": v1 shows them no more, and they stay in its store, " + v1.root() + "/store: " + which);
+        }
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
+        v1.goals_unset().clear();
+        for (const auto& [id, goal] : goals_unset_) {
+            const bool shown = std::any_of(bs_.continuing_sessions.begin(), bs_.continuing_sessions.end(), [&, id = id](const auto& c) { return c.second == id; });
+            const V1SessionInfo& info = store_.sessions.at(id).info;
+            v1.goals_unset()[id] = {goal, v1_tab(id, info), shown ? info.ai_name : std::string(), false};
+        }
         for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
@@ -251,13 +320,26 @@ public:
         return Status::Ok();
     }
 
-    Status write(V1Source&, ImportSink& v2) override {
+    Status write(V1Source& v1, ImportSink& v2) override {
         // Checksum: SHA-256 over "<kind>\n<key>\n<length>\n<bytes>" for each record written, in the order written
         // (the driver session records by id, the person's session_name, what v1 still owes by id, then bus.meta),
         // as they are without v2's server id (importer.h KindTally). Count: the sessions.
         std::string summed;
         tally_ = KindTally{};
         notices_ = read_notices_;
+        for (const auto& [id, unset] : v1.goals_unset()) {
+            if (!unset.in_prompt) {
+                const auto snap = std::find_if(snaps_.begin(), snaps_.end(), [&, id = id](const auto& s) { return s.config.session_id == std::to_string(id); });
+                Item said;
+                said.kind = Item::Kind::Notice;
+                said.at_ms = snap->transcript.empty() ? 0 : snap->transcript.back().at_ms;
+                said.text = std::string(kGoalNotCarried) + unset.goal;
+                snap->transcript.push_back(std::move(said));
+            }
+            notices_.push_back(kCameWithout + unset.named + kLeftGoal +
+                               (unset.in_prompt ? ": its words stand in the tab's prompt, not sent; Enter sets it again"
+                                                : ": its words are the last line of the conversation; to set it again, type /goal with them"));
+        }
         if (sessions_ == 0) {
             tally_.sha256 = sha256_hex_str(summed);
             return Status::Ok();
@@ -341,7 +423,7 @@ private:
         bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
         std::uint64_t last_id = 0;
-        std::string goals_lost;
+        goals_unset_.clear();
         std::map<HomeResume, std::vector<std::uint64_t>> afresh;
         for (const auto& [id, s] : store_.sessions) {
             last_id = std::max(last_id, id);
@@ -396,6 +478,12 @@ private:
             // Going on with another harness keeps nothing of the old one's: its model and effort go with it,
             // as settle_account clears them (engine.cpp).
             if (snap.config.harness != before_harness) {
+                if (!snap.config.model.empty() || !snap.config.effort.empty()) {
+                    read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftSettings + ": v1 had " +
+                                            (snap.config.model.empty() ? "" : "the model " + snap.config.model + " ") +
+                                            (snap.config.effort.empty() ? "" : "the effort " + snap.config.effort + " ") + "for " + s.info.harness +
+                                            ", and its account " + on.account + " is of " + on.provider);
+                }
                 snap.config.model.clear();
                 snap.config.effort.clear();
             }
@@ -419,7 +507,7 @@ private:
                     snap.goal = s.info.goal;
                     snap.goal_next_ms = s.info.goal_next_ms;
                 } else {
-                    goals_lost += (goals_lost.empty() ? "" : ", ") + std::to_string(id);
+                    goals_unset_[id] = s.info.goal;
                 }
             }
             std::uint64_t turns = 0;
@@ -427,9 +515,14 @@ private:
             snap.next_turn = std::max<std::uint64_t>({1, s.driver.next_turn, turns + 1});
             snaps_.push_back(snap);
             const bool gone = v1_ai_gone(roster_, has_roster_, s.info.ai_name);
-            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone);
+            std::vector<std::size_t> stood;     // each one's place among v1's own, which its goals are named by
+            std::vector<std::string> waiting = v1_waiting_prompts(store_, id, s, gone, &stood);
             for (const auto& [entry, prompt] : v1_mail_off_duty(store_, id, s, gone)) {
-                waiting.erase(std::remove(waiting.begin(), waiting.end(), prompt), waiting.end());
+                for (std::size_t i = waiting.size(); i-- > 0;) {
+                    if (waiting[i] != prompt) continue;
+                    waiting.erase(waiting.begin() + static_cast<std::ptrdiff_t>(i));
+                    stood.erase(stood.begin() + static_cast<std::ptrdiff_t>(i));
+                }
             }
             std::string continuation = s.driver.continuation_prompt;
             if (s.info.closed || s.info.archived) {
@@ -448,15 +541,32 @@ private:
                     snaps_.back().transcript.push_back(std::move(said));
                 }
                 if (unsent != 0) {
-                    read_notices_.push_back("session " + std::to_string(id) + " is archived with " +
-                                            std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s") +
-                                            " never sent: " + (s.info.archived ? "in the conversation, as v1 lists them when it is opened again"
-                                                                                    : "it was closed for good, and v1 never opens it again"));
+                    const std::string many = std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s");
+                    if (s.info.archived) {
+                        read_notices_.push_back(v1_tab(id, s.info) + " is archived with " + many + " never sent: in the conversation, as v1 lists them "
+                                                "when it is opened again");
+                    } else {
+                        read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftUnsent + ": " + many +
+                                                ". v1 never opens it again, and their words stay in v1's store");
+                    }
                 }
                 continue;
             }
             if (s.driver.open_turn != 0 || s.driver.working || !continuation.empty() || !waiting.empty() ||
                 !s.queue.empty()) {
+                // Which entry shows each of the person's: two may have the same words, and the later of them is the later entry's.
+                auto& said = snaps_.back().transcript;
+                std::size_t end = said.size();
+                const auto shows = [&](const std::string& prompt, std::string source) {
+                    for (std::size_t i = end; i-- > 0;) {
+                        if (said[i].kind != Item::Kind::UserPrompt || said[i].text != prompt) continue;
+                        said.set_source(i, std::move(source));
+                        end = i;
+                        return;
+                    }
+                };
+                for (std::size_t i = waiting.size(); i-- > 0;) shows(waiting[i], v1_waiting_source(i));
+                if (!continuation.empty()) shows(continuation, std::string(kV1ContinuedSource));
                 store::AdditiveRecordBuilder owed(kPendingSchema);
                 owed.add_u64(s.driver.open_turn).add_str(continuation);
                 owed.add_u64(waiting.size());
@@ -465,21 +575,22 @@ private:
                 for (const std::string& p : s.queue) owed.add_str(p);
                 owed.add_u64(s.driver.working ? 1 : 0);
                 owed.add_u64(s.driver.goal_turn && !continuation.empty() ? 1 : 0);
-                // By their words: messages of a cut turn were put before them, and an AI off duty has its mail taken out.
                 std::vector<std::uint64_t> places;
-                for (const std::uint64_t at : s.driver.waiting_goals) {
-                    if (at >= s.driver.waiting.size()) continue;
-                    for (std::size_t i = 0; i < waiting.size(); ++i) {
-                        if (waiting[i] == s.driver.waiting[at] && std::find(places.begin(), places.end(), i) == places.end()) {
-                            places.push_back(i);
-                            break;
-                        }
-                    }
+                for (std::size_t i = 0; i < waiting.size(); ++i) {
+                    const auto& goals = s.driver.waiting_goals;
+                    if (std::find(goals.begin(), goals.end(), stood[i]) != goals.end()) places.push_back(i);
                 }
                 owed.add_u64(places.size());
                 for (const std::uint64_t at : places) owed.add_u64(at);
                 owed.add_u64(s.driver.queued_goals.size());
                 for (const std::uint64_t at : s.driver.queued_goals) owed.add_u64(at);
+                // Why the continuation waits, when a limit cut it: the model's, or the accounts that refused it; and what the
+                // session is on, for another account or model chosen before the release is what it waited for.
+                owed.add_u64(s.driver.model_limit_pending && !continuation.empty() ? 1 : 0);
+                const auto refused = continuation.empty() ? std::vector<std::string>{} : s.driver.exhausted_accounts;
+                owed.add_u64(refused.size());
+                for (const std::string& account : refused) owed.add_str(account);
+                owed.add_str(snap.config.account).add_str(snap.config.model);
                 pending.emplace_back(snap.config.session_id, owed.finish());
             }
         }
@@ -495,10 +606,6 @@ private:
             bs.ais.push_back(std::move(ep));
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
-        if (!goals_lost.empty()) {
-            read_notices_.push_back("the goal of session " + goals_lost + " was held by a conversation that does not go on: set it again "
-                                    "with /goal");
-        }
         for (const auto& [why, ids] : afresh) {
             std::string line = std::to_string(ids.size()) + (ids.size() == 1 ? " session starts" : " sessions start") +
                                " afresh, given a summary with the next prompt: ";
@@ -553,6 +660,7 @@ private:
     std::vector<std::pair<std::string, store::Bytes>> pending_;
     bus::BusState bs_;
     std::vector<std::string> read_notices_, notices_;
+    std::map<std::uint64_t, std::string> goals_unset_;
     KindTally tally_;
 };
 
@@ -583,8 +691,13 @@ std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState&
 
 // The prompts waiting for v1's driver as v1's next start finds them (src/server/drivers.cpp startSession): when a
 // turn is open, the nexus AIs' messages written in it are put back first, after a prompt of the server's own.
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone) {
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone,
+                                            std::vector<std::size_t>* places) {
     std::vector<std::string> waiting = s.driver.waiting;
+    if (places != nullptr) {
+        places->resize(waiting.size());
+        std::iota(places->begin(), places->end(), std::size_t{0});
+    }
     if (gone) return waiting;
     std::vector<std::string> again;
     for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) {
@@ -598,6 +711,7 @@ std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint
     const bool server_first = !waiting.empty() && (waiting.front() == kV1InterruptedPrompt ||
                                                    waiting.front() == kV1SwitchedPrompt);
     waiting.insert(waiting.begin() + (server_first ? 1 : 0), again.begin(), again.end());
+    if (places != nullptr) places->insert(places->begin() + (server_first ? 1 : 0), again.size(), kNotWaiting);
     return waiting;
 }
 

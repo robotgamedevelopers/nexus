@@ -368,8 +368,9 @@ inline bool could_be_secret_word(std::string_view word) noexcept {
         return true;
     }
     auto matches_lead = [&](std::string_view m) noexcept {
+        // Either may be the shorter. The leads are lower case, the word is as it was written.
         const std::size_t n = std::min(word.size(), m.size());
-        return pem_scan::ci_starts_with(m, word.substr(0, n)) || pem_scan::ci_starts_with(word, m);
+        return pem_scan::ci_starts_with(word.substr(0, n), m.substr(0, n));
     };
     for (const auto& rule : kPrefixRules) {
         if (matches_lead(rule.prefix)) return true;

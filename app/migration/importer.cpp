@@ -187,6 +187,7 @@ Status canonical_dir(const std::string& path, std::string& out, bool& exists) {
     // realpath said ENOENT, so anything here is a symbolic link to nowhere: never made into, never followed.
     struct stat lst{};
     if (::lstat(out.c_str(), &lst) == 0) return Status::Refused(path + " is a symbolic link to nothing");
+    if (errno != ENOENT) return Status::IoError("lstat " + path + ": " + errno_text(errno));
     return Status::Ok();
 }
 
@@ -288,11 +289,16 @@ public:
         // --to's own descriptor is a duplicate of the run's, sharing its read position: a listing before this one
         // left it at the end, and would make --to read as empty. Every listing starts from the first entry.
         ::rewinddir(listing);
-        while (struct dirent* e = ::readdir(listing)) {
+        for (;;) {
+            errno = 0;  // a read that fails ends a listing as its end does
+            const struct dirent* const e = ::readdir(listing);
+            if (e == nullptr) break;
             if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
             names.emplace_back(e->d_name);
         }
+        const auto st = errno != 0 ? store_os("list", dir) : store::Status::ok();
         ::closedir(listing);
+        if (!st.is_ok()) return st;
         std::sort(names.begin(), names.end());
         return store::Status::ok();
     }
@@ -385,6 +391,7 @@ public:
         if (::fstatat(parent.get(), leaf.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0) {
             return Status::Refused("import: " + path + " is there already");
         }
+        if (errno != ENOENT) return Status::IoError("import: lstat " + path + ": " + errno_text(errno));
         return make(parent.get(), leaf);
     }
     int root_fd() const noexcept { return root_fd_.get(); }
@@ -1032,7 +1039,9 @@ Status V1Source::open_profile(const std::string& dir, const std::string& name, V
         if (sealed_) return Status::Refused("import: the profile " + dir + " was not read before");
         std::error_code ec;
         const std::string plain = dir.substr(0, dir.find_last_not_of('/') + 1);  // v1 sees a link through its slash
-        if (std::filesystem::symlink_status(plain, ec).type() != std::filesystem::file_type::directory) return Status::Ok();
+        const auto is = std::filesystem::symlink_status(plain, ec).type();
+        if (is == std::filesystem::file_type::none) return Status::IoError("import: lstat the profile " + dir + ": " + ec.message());
+        if (is != std::filesystem::file_type::directory) return Status::Ok();
         std::unique_ptr<V1Source> made;
         if (const Status st = V1Source::open(plain, made); !st.ok()) return st;
 #if !defined(_WIN32)
@@ -1409,7 +1418,10 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
         ::close(listing_fd);
         return Status::IoError("import: fdopendir " + std::string(rel) + ": " + errno_text(errno));
     }
-    while (struct dirent* e = ::readdir(d)) {
+    for (;;) {
+        errno = 0;  // a read that fails ends a listing as its end does: what v1 has more would be missed unsaid
+        const struct dirent* const e = ::readdir(d);
+        if (e == nullptr) break;
         if (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) continue;
         struct stat st{};
         V1DirEntry entry;
@@ -1420,8 +1432,17 @@ Status V1Source::list_entries(std::string_view rel, std::vector<V1DirEntry>& out
             else if (S_ISREG(st.st_mode)) entry.type = V1DirEntry::Type::File;
             entry.shared = S_ISREG(st.st_mode) && st.st_nlink != 1;
             entry.executable = S_ISREG(st.st_mode) && (st.st_mode & S_IXUSR) != 0;
+        } else if (errno != ENOENT) {  // what it is nobody saw: it is not passed over as what no kind takes
+            const Status failed = Status::IoError("import: lstat " + std::string(rel) + "/" + entry.name + ": " + errno_text(errno));
+            ::closedir(d);
+            return failed;
         }
         out.push_back(std::move(entry));
+    }
+    if (errno != 0) {
+        const Status failed = Status::IoError("import: list " + std::string(rel) + ": " + errno_text(errno));
+        ::closedir(d);
+        return failed;
     }
     ::closedir(d);
     std::sort(out.begin(), out.end(), [](const V1DirEntry& a, const V1DirEntry& b) { return a.name < b.name; });
@@ -1746,7 +1767,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                 if (const Status st = is_self_or_ancestor(parent.get(), to_parent, other.st_dev, other.st_ino, found); !st.ok()) return st;
             }
             struct stat to_st{};
-            if (!found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0) {
+            const bool to_there = !found && ::fstatat(parent.get(), to_leaf.c_str(), &to_st, AT_SYMLINK_NOFOLLOW) == 0;
+            if (!found && !to_there && errno != ENOENT) return Status::IoError("import: lstat " + to + ": " + errno_text(errno));
+            if (to_there) {
                 if (const Status st = is_self_or_ancestor((*out)->root_fd(), (*out)->root(), to_st.st_dev, to_st.st_ino, found); !st.ok()) {
                     return st;
                 }
@@ -1778,6 +1801,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     // something, every kind reads again, from a fresh look at v1. No copy is made: v1 replaces its files by rename
     // and otherwise only appends (V1Growth), so a file found unchanged is the file that was read.
     const int attempts = opts.snapshot_attempts < 1 ? 1 : opts.snapshot_attempts;
+    // For a look alone: what refused in a read that v1 wrote into, and in how many reads it did, in the same words.
+    Status unsure = Status::Ok();
+    int unsure_times = 0;
     for (int attempt = 1;; ++attempt) {
         if (attempt > 1) {
             // The last read's held files go first: a read again never holds two reads' descriptors at once.
@@ -1801,6 +1827,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         std::string changed;
+        bool all_read = true;
         // What every kind refuses, so that one run says all there is to put right.
         Status bad = Status::Ok();
         for (auto& k : *kinds) {
@@ -1811,6 +1838,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
             if (st.code == StatusCode::ConcurrentV1Mutation) {
                 changed = st.message;  // a file cut while it was read
+                all_read = false;
                 break;
             }
             if (!st.ok()) {
@@ -1820,7 +1848,12 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
                     tell(opts.observer, "refuse");
                     return checked.code == StatusCode::Busy ? Status::Refused(checked.message, checked.fix) : checked;
                 }
-                if (!changed.empty()) break;
+                if (!changed.empty()) {
+                    unsure_times = st.message == unsure.message ? unsure_times + 1 : 1;
+                    unsure = st;
+                    all_read = false;
+                    break;
+                }
                 if (bad.ok()) {
                     bad = st;
                 } else if (st.message != bad.message) {
@@ -1842,6 +1875,17 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
             }
         }
         if (changed.empty()) break;
+        // v1 runs and writes: it never held still for one moment. A look then goes by each file, which v1 replaces whole or appends to, and
+        // each was read whole: all of them read and none refused is well; refused each time in the same words is that refusal.
+        if (attempt >= attempts && opts.look_only && (all_read || unsure_times == attempts)) {
+            if (!all_read) {
+                tell(opts.observer, "refuse");
+                return unsure;
+            }
+            report.notices.emplace_back("look", "v1 wrote during each of " + std::to_string(attempts) + " looks (last: " + changed +
+                                                    "): each of its files was read whole, and not all at one moment");
+            return Status::Ok();
+        }
         if (attempt >= attempts) {
             tell(opts.observer, "refuse");
             return Status::ConcurrentV1Mutation("import: v1 changed what the import read (last: " + changed +
@@ -1853,6 +1897,7 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     }
     v1->seal();
     tell(opts.observer, "verified");
+    if (opts.look_only) return Status::Ok();
 
     // Pin --to: made (if absent) and opened through the descriptor of its parent, O_DIRECTORY | O_NOFOLLOW, once.
     // Another run making it first is fine here: the emptiness check and the exclusive marker decide between them.
@@ -1925,6 +1970,9 @@ Status run_import(const ImportOptions& opts, ImportReport& report) {
     std::vector<std::string> wrote;
     if (const Status st = from_store(sink.fs().list(to, wrote), "import: list " + to); !st.ok()) return st;
     report.store = std::find(wrote.begin(), wrote.end(), "store") != wrote.end();
+    if (!report.store && sink.kept_store()) {
+        return Status::IoError("import: the v2 store that was written is not listed in " + to + ": the import is not sealed");
+    }
     if (report.store) {
         if (sink.kept_store()) {
             if (const Status st = from_store(sink.kept_store()->close(), "import: close the v2 store"); !st.ok()) return st;

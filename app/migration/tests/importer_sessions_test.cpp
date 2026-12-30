@@ -14,6 +14,7 @@
 //   no_epoch_mints           a v1 with sessions and no notes file (no epoch) gets a minted id, different on each
 //                            import, recorded as a notice in the report and the receipt
 //   no_store                 a v1 with no session store: count 0 and no v2 store made
+//   log_and_snapshot         a log damaged before whole records, or older than the snapshot, refuses; a torn end comes, and is said
 //   bad_store_refuses        a torn snapshot refuses before --to; a session whose harness v2 has no driver for is archived
 //                            exists
 //   stopped_stays_stopped    an AI the person stopped in v1 is stopped in v2, on the bus and in its session, also after
@@ -32,6 +33,7 @@
 
 #include "../../bus/muted.h"
 #include "../../bus/types.h"
+#include "../../drivers/fresh_summary.h"
 #include "../../drivers/session_record.h"
 #include "../../drivers/sessions.h"
 #include "../../sync/prompt_outbox.h"
@@ -43,6 +45,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -239,7 +242,7 @@ void sessions_end_to_end() {
     check(a.account_pinned, "a session v1 had on the account the person named stays on it at a limit");
     check(a.transcript.size() == 6, "alder's transcript has its six entries");
     if (a.transcript.size() == 6) {
-        const K kinds[] = {K::UserPrompt, K::AiText, K::Notice, K::Notice, K::UserPrompt, K::AiText};
+        const K kinds[] = {K::UserPrompt, K::AiText, K::Tool, K::Notice, K::Bus, K::AiText};
         const std::uint64_t turns[] = {1, 1, 1, 1, 2, 2};
         const std::uint64_t times[] = {1000, 2000, 2500, 3000, 4000, 5000};
         for (std::size_t i = 0; i < 6; ++i) {
@@ -248,7 +251,7 @@ void sessions_end_to_end() {
             check(a.transcript[i].at_ms == kT0 + times[i], "entry " + std::to_string(i) + " keeps its time");
         }
         check(a.transcript[4].peer && a.transcript[4].text == fixture_bus_entry().text,
-              "birch's message is a peer prompt, as v1 showed it");
+              "birch's message is another AI's, as v1 showed it");
         check(!a.transcript[0].peer && a.transcript[0].text == "Plan the garden.", "the person's prompt is carried");
     }
     check(a.next_turn == 3, "the next turn follows the last one");
@@ -351,6 +354,80 @@ void sessions_end_to_end() {
     check(import(v1, t.path + "/v2-again", rep2).ok(), "a second import into a new directory succeeds");
     const KindTally* tally2 = tally_of(rep2, "sessions");
     check(tally && tally2 && tally->sha256 == tally2->sha256, "two imports of the same v1 agree");
+}
+
+// Each kind of entry v1 writes, with each mark, is that in v2: as v2's own server writes one (DriverSessionManager: open_turn's and
+// steer_open_turn's Bus entries, the tool's line, the notices).
+void every_kind_of_entry() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st1 = fixture_store_whole();
+    add_every_entry(st1, 4);
+    make_v1_whole(v1, st1);
+    ImportReport rep;
+    const Status st = import(v1, to, rep);
+    check(st.ok(), "it imports: " + st.message);
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> s2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    check(store::Store::open(*os, to + "/store", opts, s2).is_ok(), "the v2 store opens");
+    if (!s2) return;
+    const auto snap = drivers::whole_session_record(*s2, "4");
+    drivers::SessionSnapshot s;
+    check(snap && drivers::decode_session_record(store::ByteSpan(snap->value), s).is_ok(), "the session decodes");
+    using Item = drivers::SessionSnapshot::TranscriptItem;
+    using K = Item::Kind;
+    struct Want {
+        K kind;
+        std::uint64_t turn;
+        std::string text;
+        const char* marks = "";
+        std::uint32_t detail = 0, email = 0;
+    };
+    const std::vector<Want> want = {
+        {K::UserPrompt, 1, "Look at the gate."},
+        {K::AiText, 1, "It has two"},
+        {K::Bus, 1, "nexus/birch\nThe hinge\n\nLook at it."},
+        {K::AiText, 1, " hinges, one loose.", "continues"},
+        {K::Tool, 1, "Read gate.txt"},
+        {K::Notice, 1, "The model is model-b.", "answer"},
+        {K::Notice, 1, "The tool failed.\nexit 1: no such file", "", 17},
+        {K::Notice, 1, "casey@example.com is at its limit: acct-north goes on.", "", 0, 17},
+        {K::Notice, 1, "The context was compacted.", "compaction"},
+        {K::Notice, 1, "A mark past its end."},
+        {K::UserPrompt, 2, "And the shed?"},
+        {K::Bus, 2, "nexus/birch\nThe roof\n\nLook at it."},
+        {K::AiText, 2, "The shed is dry."},
+        {K::Bus, 3, "nexus/birch\nThe fence\n\nLook at it.", "peer"},
+        {K::Tool, 3, "Read fence.txt", "peer"},
+        {K::AiText, 3, "Tell casey the fence is done?", "peer"},
+        {K::Notice, 3, "Of a kind v1 does not know."},
+        {K::UserPrompt, 4, "Paint the shed."},
+        {K::AiText, 4, "First the door"},
+        {K::UserPrompt, 4, "In blue."},
+        {K::Bus, 4, "nexus/birch\nThe paint\n\nLook at it."},
+        {K::UserPrompt, 4, "The dark one."},
+        {K::AiText, 4, ", then the walls, in blue.", "continues"},
+        {K::Notice, 4, "The effort is low."},
+        {K::AiText, 4, "All painted."},
+    };
+    check(s.transcript.size() == want.size(), "all since the /clear: " + std::to_string(s.transcript.size()));
+    for (std::size_t i = 0; i < want.size() && i < s.transcript.size(); ++i) {
+        const Item& it = s.transcript[i];
+        const Want& w = want[i];
+        const std::string marks = std::string(it.peer ? "peer" : "") + (it.continues ? "continues" : "") + (it.answer ? "answer" : "") +
+                                  (it.compaction ? "compaction" : "");
+        check(it.kind == w.kind && it.turn == w.turn && it.text == w.text && marks == w.marks && it.detail_start == w.detail &&
+                  it.account_email_end == w.email && (it.at_ms != 0) == (w.text != "Of a kind v1 does not know."),
+              "entry " + std::to_string(i) + " (" + w.text + "): turn " + std::to_string(it.turn) + ", " + marks);
+    }
+    check(s.next_turn == 6, "the next turn is v1's");
+    // What a fresh conversation is told: the messages are another AI's, and no word of theirs is the person's.
+    const std::string told = drivers::fresh_session_summary("alder", {s.transcript.begin(), s.transcript.end()}, "Go on.", false, false);
+    check(told.find("The person: Look at the gate.") != std::string::npos && told.find("Message bus: nexus/birch") != std::string::npos &&
+              told.find("Tool activity: Read gate.txt") != std::string::npos && told.find("The person: nexus/") == std::string::npos,
+          "the summary says who said what: " + told);
 }
 
 void server_id() {
@@ -539,7 +616,7 @@ void too_long_an_entry_refuses() {
     ImportReport rep;
     const Status got = import(v1, to, rep);
     check(got.ok() && std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
-              return n.second.find(std::string(kCameWithout) + "session 3 of ") == 0 && n.second.find("is 67108864 bytes, and comes with its beginning") != std::string::npos;
+              return n.second.find(std::string(kCameWithout) + "session 3 of ") == 0 && n.second.find("an entry comes with its beginning only: number 3, of 67108864 bytes") != std::string::npos;
           }),
           "an entry no record holds comes with its beginning, and that is said: " + got.message);
 
@@ -588,6 +665,14 @@ void cleared_stays_cleared() {
     const Status got = import(v1, to, rep);
     check(got.ok(), "a store with cleared sessions imports: " + got.message);
     if (!got.ok()) return;
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [&](const auto& n) {
+              return n.second == std::string(kCameWithout) + "8 entries from before the last /clear of 3 tabs: v1 shows them no more, and they stay in its store, " +
+                                     fs::canonical(v1).string() + "/store: session 1 of alder 5, session 2 of birch 1, session 3 of alder (\"old-work\") 2";
+          }), "what stays behind is named: the tabs, how many entries, and where they are");
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.first == "bus_messages" && n.second == std::string(kCameWithout) + "session 1 of alder: 1 message a /clear put behind it before it was "
+                                                              "given: v1 gives it no more, and its words stay in v1's store";
+          }), "and the message that waited behind it");
     const auto a = session_of(to, "1");
     check(a.transcript.size() == 2 && a.transcript[0].peer && a.transcript[0].text == fixture_bus_entry().text,
           "alder's tab begins after its last /clear (" + std::to_string(a.transcript.size()) + " entries)");
@@ -630,6 +715,10 @@ void harness_change_drops_model_and_effort() {
     ImportReport rep;
     const Status imported = import(v1, to, rep);
     check(imported.ok(), "a v1 whose AI moved accounts imports: " + imported.message);
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second == std::string(kCameWithout) + "session 1 of alder: its model and effort are not set: v1 had the model model-a the effort medium for "
+                                                              "claude, and its account acct-south is of codex";
+          }), "what was set for the old harness is named");
     if (!imported.ok()) return;
     auto os = store::make_os_fs();
     std::unique_ptr<store::Store> v2;
@@ -653,6 +742,243 @@ void harness_change_drops_model_and_effort() {
     const auto& b = snaps["2"];
     check(b.config.harness == drivers::Harness::Claude, "birch's session keeps its harness");
     check(b.config.model.empty() && b.config.effort.empty(), "with nothing to clear");
+}
+// Before v1 is ended the import is asked (ImportOptions::look_only) what it would refuse: each refusal of v1's store once, as the import
+// itself says it, and nothing is written in either case.
+void looked_at_first() {
+    const auto put32 = [](std::vector<std::uint8_t>& b, std::size_t at, std::uint32_t v) {
+        for (std::size_t i = 0; i < 4; ++i) b[at + i] = static_cast<std::uint8_t>(v >> (8 * i));
+    };
+    using Bytes = std::vector<std::uint8_t>;
+    const Bytes payload = encode_v1_snapshot_payload(fixture_store());
+    const Bytes good = encode_v1_snapshot_file(10000, payload);
+    const auto with = [&](const std::function<void(Bytes&)>& change) {
+        Bytes b = good;
+        change(b);
+        return b;
+    };
+    V1Change append;
+    append.kind = V1Change::Kind::Append;
+    append.entry = fixture_entry(1, "Record", kT0);
+    const Bytes next = encode_v1_log_record(10001, encode_v1_record_payload(2, {append}));
+    const auto record = [&](const std::function<void(Bytes&)>& change) {
+        Bytes p = encode_v1_record_payload(2, {append});
+        change(p);
+        return encode_v1_log_record(10001, p);
+    };
+    Bytes later = encode_v1_log_record(10002, encode_v1_record_payload(2, {append}));
+    struct Case {
+        const char* what;
+        Bytes snapshot, log;
+        const char* says;   // empty: it is taken
+        bool no_log = false;
+    };
+    const Case cases[] = {
+        {"a whole store", good, next, ""},
+        {"no records since", good, {}, ""},
+        {"a snapshot cut in its header", Bytes(good.begin(), good.begin() + 20), next, "truncated"},
+        {"a snapshot with another magic", with([](Bytes& b) { b[0] ^= 1; }), next, "magic or header format"},
+        {"a snapshot of another file format", with([&](Bytes& b) { put32(b, 4, 2); }), next, "magic or header format"},
+        {"a snapshot of record 0", encode_v1_snapshot_file(0, payload), next, "seq 0"},
+        {"a snapshot cut at its end", Bytes(good.begin(), good.end() - 1), next, "length mismatch"},
+        {"a snapshot with a checksum of 0", with([&](Bytes& b) { put32(b, 20, 0); }), next, "CRC-32C mismatch"},
+        {"a snapshot with a byte changed", with([](Bytes& b) { b.back() ^= 1; }), next, "CRC-32C mismatch"},
+        {"a snapshot payload of a newer format", encode_v1_snapshot_file(10000, [&] { Bytes p = payload; p[0] = 9; p[1] = 9; return p; }()), next, "store/snapshot payload"},
+        {"a record of a newer format", good, record([](Bytes& p) { p[0] = 9; p[1] = 9; }), "store/log record 10001"},
+        {"a change of an unknown kind", good, record([](Bytes& p) { p[14] = 9; }), "is of kind 9"},
+        {"a record for no session", good, record([](Bytes& p) { p[2] = 0; }), "store/log record 10001"},
+        {"a record cut inside", good, record([](Bytes& p) { p.resize(p.size() - 3); }), "store/log record 10001"},
+        {"a record missing", good, later, "store/log"},
+        {"no log beside the snapshot", good, {}, "store/log is not", true},
+    };
+    for (const Case& c : cases) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", what = c.what, wanted = c.says;
+        make_v1_with_sessions(v1);
+        fixture_put(v1 + "/store/snapshot", std::string(c.snapshot.begin(), c.snapshot.end()));
+        fixture_put(v1 + "/store/log", std::string(c.log.begin(), c.log.end()));
+        if (c.no_log) fs::remove(v1 + "/store/log");
+        ImportReport rep;
+        ImportOptions o;
+        o.from = v1;
+        o.to = t.path + "/v2";
+        o.look_only = true;
+        const Status looked = run_import(o, rep);
+        check(!fs::exists(o.to), what + ": the look writes nothing");
+        o.look_only = false;
+        const Status got = run_import(o, rep);
+        check(looked.ok() == wanted.empty() && looked.message.find(wanted) != std::string::npos, what + ", looked at: " + looked.message);
+        check(got.ok() == looked.ok() && got.message == looked.message, what + ": the import says the same: " + got.message);
+    }
+}
+
+// v1 writes while it is looked at: a healthy one is not refused for that, and a damaged one is all the same. An import refuses to take
+// what never stood still.
+void looked_at_while_it_writes() {
+    struct Writes final : ImportObserver {
+        std::string v1;
+        int n = 0;
+        void on_step(std::string_view step, std::string_view kind) override {
+            // After the last kind has read, and before it is compared: v1 replaces its notes, and appends to its log.
+            if (step != "read_kind" || kind != "secrets") return;
+            fixture_put(v1 + "/notes/notes.new", "nexus-notes 1\n4:next" + std::string("1:") + std::to_string(++n % 10));
+            fs::rename(v1 + "/notes/notes.new", v1 + "/notes/notes");
+        }
+    };
+    V1Change append;
+    append.kind = V1Change::Kind::Append;
+    append.entry = fixture_entry(1, "Record", kT0);
+    const auto rec = encode_v1_log_record(10001, encode_v1_record_payload(2, {append}));
+    const std::string whole(rec.begin(), rec.end());
+    const auto good = encode_v1_snapshot_file(10000, encode_v1_snapshot_payload(fixture_store()));
+    for (const bool damaged : {false, true}) {
+        for (const std::string& log : {whole, whole.substr(0, whole.size() - 5)}) {     // and one that is being appended to
+            TempDir t;
+            Writes writes;
+            writes.v1 = t.path + "/v1";
+            make_v1_with_sessions(writes.v1);
+            std::string snapshot(good.begin(), good.end());
+            if (damaged) snapshot[30] = static_cast<char>(snapshot[30] ^ 1);
+            fixture_put(writes.v1 + "/store/snapshot", snapshot);
+            fixture_put(writes.v1 + "/store/log", log);
+            fixture_put(writes.v1 + "/notes/notes", "nexus-notes 1\n4:next1:0");
+            ImportOptions o;
+            o.from = writes.v1;
+            o.to = t.path + "/v2";
+            o.observer = &writes;
+            o.look_only = true;
+            ImportReport rep;
+            const Status looked = run_import(o, rep);
+            if (damaged) {
+                check(!looked.ok() && looked.message.find("CRC-32C mismatch") != std::string::npos, "a damaged store is named though v1 writes: " + looked.message);
+                continue;
+            }
+            check(looked.ok() && writes.n >= o.snapshot_attempts, "a healthy v1 that writes is not refused: " + looked.message);
+            check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.second.find("not all at one moment") != std::string::npos; }),
+                  "and that it never stood still is said");
+            o.look_only = false;
+            check(run_import(o, rep).code == StatusCode::ConcurrentV1Mutation && !fs::exists(o.to), "an import does not take it");
+        }
+    }
+}
+
+// A session v1 closed for good, before it archived them, with a prompt that never went: named, by its tab and where the words are. And an
+// archived one with no name, which v1 lists by its first prompt, though a /clear put that behind it.
+void closed_for_good() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    V1StoreState st = fixture_store();
+    st.sessions[3].info.archived = false;
+    st.sessions[3].info.archived_ms = 0;
+    st.sessions[3].queue = {"Count them again."};
+    V1Session& nameless = st.sessions[4] = st.sessions[3];
+    nameless.id = 4;
+    nameless.queue.clear();
+    nameless.info.name.clear();
+    nameless.info.archived = true;
+    nameless.info.archived_ms = kT0;
+    nameless.transcript = {fixture_entry(0, "  Sort the pots by size, and then put every one of them away.\nBy the wall.", kT0), fixture_entry(4, "Context cleared.", kT0 + 1)};
+    st.next_session = 5;
+    make_v1_from(v1, st);
+    ImportReport rep;
+    const Status got = import(v1, to, rep);
+    check(got.ok(), "imports: " + got.message);
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second == std::string(kCameWithout) + "session 3 of alder (\"old-work\"): it was closed for good with unsent prompts: 1 prompt. v1 never opens it "
+                                                              "again, and their words stay in v1's store";
+          }), "the tab and where the words are");
+    auto os = store::make_os_fs();
+    std::unique_ptr<store::Store> v2;
+    store::OpenOptions opts;
+    opts.create_if_missing = false;
+    opts.read_only = true;
+    store::Record rec;
+    store::SchemaVersion version;
+    store::AdditiveRecordView facts;
+    check(store::Store::open(*os, to + "/store", opts, v2).is_ok() && v2->get_into(kV1SessionFactsKind, "4", rec) &&
+              store::AdditiveRecordView::parse(store::ByteSpan(rec.value), version, facts).is_ok() &&
+              facts.str(5).value_or("") == "Sort the pots by size, and then put every one of\u2026",
+          "it is listed by the first prompt v1 lists it by");
+}
+
+// v1's log against its snapshot of record 10000 (v1.0.80 src/store/journal.h, "Open recovers"). The counter's reading of the same:
+// app/tests/engine_import_accept_log_test.py.
+void log_and_snapshot() {
+    const std::uint64_t at = 10000;
+    const auto whole = [](std::uint64_t seq) {
+        V1Change append;
+        append.kind = V1Change::Kind::Append;
+        append.entry = fixture_entry(1, "Record " + std::to_string(seq), kT0 + seq);
+        const auto rec = encode_v1_log_record(seq, encode_v1_record_payload(2, {append}));
+        return std::string(rec.begin(), rec.end());
+    };
+    const auto broken = [&](std::uint64_t seq) {
+        std::string rec = whole(seq);
+        rec.back() = static_cast<char>(rec.back() ^ 0x5a);
+        return rec;
+    };
+    // A change of a kind nobody here knows: what it says is not passed over.
+    const auto strange = [&](std::uint64_t seq) {
+        V1Change append;
+        append.kind = V1Change::Kind::Append;
+        append.entry = fixture_entry(1, "Record", kT0 + seq);
+        auto payload = encode_v1_record_payload(2, {append, append});
+        payload[1 + 1 + 8 + 4] = 9;
+        const auto rec = encode_v1_log_record(seq, payload);
+        return std::string(rec.begin(), rec.end());
+    };
+    const auto torn = [&](std::uint64_t seq) { return whole(seq).substr(0, whole(seq).size() - 3); };
+    struct Case {
+        const char* what;
+        std::string log, refused, notice;   // what the refusal says, or the notice; both empty: a healthy store
+        std::uint64_t replayed;
+    };
+    const std::string kTorn = "that are no whole record, as after a crash", kHeld = "Nothing is lost";
+    const Case cases[] = {
+        {"an empty log", "", "", "", 0},
+        {"a log that goes on from the snapshot", whole(at + 1) + whole(at + 2), "", "", 2},
+        {"a log older than the snapshot that goes on past it", whole(at - 1) + whole(at) + whole(at + 1), "", "", 1},
+        {"a torn end", whole(at + 1) + torn(at + 2), "", kTorn, 1},
+        {"a last record whose sum is wrong", whole(at + 1) + broken(at + 2), "", kTorn, 1},
+        {"the only record torn", torn(at + 1), "", kTorn, 0},
+        {"damage inside what the snapshot holds", whole(at - 2) + broken(at - 1) + whole(at), "", kHeld, 0},
+        {"the first record broken, a whole one behind it", broken(at + 1) + whole(at + 2),
+         "store/log is damaged at byte 0, its first record, with whole records behind the damage, up to record 10002", "", 0},
+        {"broken in the middle", whole(at + 1) + broken(at + 2) + whole(at + 3),
+         "store/log is damaged at byte " + std::to_string(whole(at + 1).size()) +
+             ", after record 10001, with whole records behind the damage, up to record 10003", "", 0},
+        {"a change this does not know", whole(at + 1) + strange(at + 2), "store/log record 10002: its change 1 of 2 is of kind 9, which this import does not know", "", 0},
+        {"a log that ends before the snapshot", whole(at - 9) + whole(at - 8),
+         "store/log ends at record 9992, and its store/snapshot stands for records up to 10000", "", 0},
+        {"the same, torn at its end", whole(at - 9) + torn(at - 8), "store/log ends at record 9991", "", 0},
+        {"the same, its first record broken", broken(at - 9) + whole(at - 8), "store/log ends at record 9992", "", 0},
+    };
+    for (const Case& c : cases) {
+        TempDir t;
+        const std::string v1 = t.path + "/v1", to = t.path + "/v2", what = c.what;
+        make_v1_with_sessions(v1);
+        const auto snap = encode_v1_snapshot_file(at, encode_v1_snapshot_payload(fixture_store()));
+        fixture_put(v1 + "/store/snapshot", std::string(snap.begin(), snap.end()));
+        fixture_put(v1 + "/store/log", c.log);
+        V1StoreState read;
+        const std::vector<std::uint8_t> log(c.log.begin(), c.log.end());
+        const Status parsed = parse_v1_store_bytes(snap, true, log, true, read);
+        ImportReport rep;
+        const Status st = import(v1, to, rep);
+        if (!c.refused.empty()) {
+            check(!parsed.ok() && st.code == StatusCode::Refused && st.message.find(c.refused) != std::string::npos,
+                  what + " refuses, naming the file and the place: " + st.message);
+            check(!fs::exists(to), "and --to is never made");
+            continue;
+        }
+        check(parsed.ok() && st.ok(), what + " imports: " + st.message);
+        check(read.replayed_records == c.replayed, what + ": " + std::to_string(read.replayed_records) + " records after the snapshot");
+        std::string said;
+        for (const auto& [kind, line] : rep.notices) {
+            if (line.find("store/log") != std::string::npos) said += line;
+        }
+        check(c.notice.empty() ? said.empty() : said.find(c.notice) != std::string::npos, what + " says: " + said);
+    }
 }
 void bad_store_refuses() {
     TempDir t;
@@ -801,10 +1127,15 @@ int main() {
     entry_time_codec();
     instances();
     sessions_end_to_end();
+    every_kind_of_entry();
     server_id();
     no_epoch_mints();
     no_store();
     harness_change_drops_model_and_effort();
+    log_and_snapshot();
+    closed_for_good();
+    looked_at_first();
+    looked_at_while_it_writes();
     bad_store_refuses();
     stopped_stays_stopped();
     too_long_is_no_length();

@@ -494,7 +494,10 @@ enum class BusFault : std::uint8_t {
     PruneAsideMark = 14,
     // A delivery's refused finish is forgotten, as before row 3.8 (AppBus.tla Mode "finishforget"): the tab is
     // held behind a take the driver already answered.
-    FinishForget = 15
+    FinishForget = 15,
+    // Closing a tab leaves the mail it may have had there, and nobody is told: the reversed witness of AppBusPrune.tla
+    // UnknownIsTold (strandunknown).
+    StrandUnknown = 16
 };
 
 // Codec & pure string/time helpers (codec.cpp).
@@ -522,6 +525,9 @@ std::string format_bus_prompt(std::string_view head, std::string_view sender, st
 // Generated header, outside the author envelope. Survives queue persistence in
 // existing NXBUS 2 rows even after the one-shot schedule itself is consumed.
 inline constexpr std::string_view kOneShotHeader = "One-shot: ";
+// The id that the first line of a message's prompt names; empty for one that names none, a timer's among them (each time
+// it comes it has the same).
+std::string envelope_id(std::string_view prompt);
 std::string format_wake_prompt(const ScheduledWake& w, std::string_view from_label);
 std::string message_stage_name(MessageStage stage);
 std::string encode_state(const BusState& state);

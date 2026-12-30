@@ -194,6 +194,15 @@ public:
     // parsed once, and every kind has the same.
     const std::shared_ptr<const V1StoreState>& session_store() const noexcept { return session_store_; }
     void keep_session_store(std::shared_ptr<const V1StoreState> s) { session_store_ = std::move(s); }
+    // The goals no conversation holds any more, by session (importer_sessions.cpp). Their words go into the tab's prompt, not sent, where
+    // that is empty (importer_window.cpp says so in read()); else they are a line of the conversation: what somebody typed is not touched.
+    struct GoalUnset {
+        std::string goal;
+        std::string named;          // the session, as a notice names it
+        std::string tab_of;         // the AI whose tab shows this session; empty: another of its sessions
+        bool in_prompt = false;
+    };
+    std::map<std::uint64_t, GoalUnset>& goals_unset() noexcept { return goals_unset_; }
 
     // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
     const std::string& mas_owner() const noexcept { return mas_owner_; }
@@ -349,6 +358,7 @@ private:
     std::vector<DirSeen> dirs_seen_;
     std::string mas_owner_, workspace_org_, profile_;
     std::shared_ptr<const V1StoreState> session_store_;
+    std::map<std::uint64_t, GoalUnset> goals_unset_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;
@@ -600,6 +610,21 @@ std::unique_ptr<ImportKind> make_identities_kind();
 // the checksum is over their seats and names alone.
 std::unique_ptr<ImportKind> make_secrets_kind();
 
+// A name nexus-config/credentials.json gives an AI's calls: the AI, what names it ("GitHub login team"), the seat of v2's vault
+// that is to have it, and whether a store v1's server reads has it.
+struct CredentialName {
+    std::string ai, what, name, seat;
+    bool in_v1 = false;
+};
+// Whether the vault has each: one v1 has and the vault has not is refused, by its name and its AIs. One v1 has not either is a line
+// in `notices`. By names alone; a text that may be a secret put in a name's place is not repeated.
+[[nodiscard]] Status credential_names_there(const std::vector<CredentialName>& names,
+                                            const std::function<bool(const std::string& seat, const std::string& name)>& held,
+                                            std::vector<std::string>& notices);
+// The same of what an import would put there, before there is one: v1 may run, and nothing is written. Refused too when a store
+// of v1's does not open, as the import would be.
+[[nodiscard]] Status check_secret_names(const std::string& v1_dir, const std::string& home_dir, std::vector<std::string>& notices);
+
 // Every kind, in the order a run writes them.
 std::vector<std::unique_ptr<ImportKind>> default_import_kinds();
 
@@ -633,6 +658,9 @@ struct ImportOptions {
     std::string mas_owner, workspace_org;
     // The profile directory v2 takes when v1's drivers name more than one and they differ (importer_identities.cpp).
     std::string profile;
+    // Everything of v1 is read as an import reads it, and compared once more; then it ends, with --to not looked into and nothing written.
+    // For before v1 is ended: what refuses here would refuse once it is down.
+    bool look_only = false;
     std::string client_dir;  // v1's window directory (~/.nexus/client); empty: not given
     std::string home_dir;    // the home of the login v1 runs as; --to may be inside it; empty: not given
     // Test seam: called once --to is pinned, with the pinned file system; returns a file system that wraps it (a

@@ -354,6 +354,7 @@ struct WakeDeliveryRequest {
     std::vector<std::string> bus_shown;
     // The places in bus_shown of mail that a cut turn was given before: its entry may stand in the transcript already.
     std::vector<std::size_t> shown_before;
+    std::vector<std::string> shown_ids;  // which message each of bus_shown shows (types.h envelope_id)
     bool peer_talk = true;
     bool is_turn_open_steer = false;
     std::uint64_t expected_attempt = 0;

@@ -2378,7 +2378,7 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     // The root itself is not a file.
     CHECK(!validate_ssh_copy_local_path(work + "/emma", true, roots, t, why));
 
-    // Finding 3: every component below the root is checked, not only the first "/vault" match; without case.
+    // Finding 3: every component below the root is checked, not only the first; without case.
     fs::create_directories(work + "/emma/vaultx/vault");
     fs::create_directories(work + "/emma/x/.NEXUS");
     fs::create_directories(work + "/emma/.config/nova-secrets");
@@ -2386,9 +2386,13 @@ void test_h7_ssh_copy_per_ai_root_and_deny_floor() {
     write_file(work + "/emma/vaultx/ok.txt", "ok\n");
     write_file(work + "/emma/vaultx/vault/f", "v\n");
     CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/ok.txt", true, roots, t, why));
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/f", true, roots, t, why));
+    // A project's own directory may have that name, as in v1; the server's is under a directory of its own.
+    CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/vault/f", true, roots, t, why));
+    CHECK(validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
+    fs::create_directories(work + "/emma/x/.nexus/server/vault");
+    write_file(work + "/emma/x/.nexus/server/vault/f", "v\n");
+    CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.nexus/server/vault/f", true, roots, t, why));
     CHECK(why.find("floor") != std::string::npos);
-    CHECK(!validate_ssh_copy_local_path(work + "/emma/vaultx/vault/g", false, roots, t, why));
     CHECK(!validate_ssh_copy_local_path(work + "/emma/x/.NEXUS/g", false, roots, t, why));
     for (const char* own : {".nexus", ".nexus-v2", ".nexus-vault-wrap", ".nexus-v2-vault-wrap"}) {
         CHECK(!validate_ssh_copy_local_path(work + "/emma/x/" + own + "/g", false, roots, t, why));

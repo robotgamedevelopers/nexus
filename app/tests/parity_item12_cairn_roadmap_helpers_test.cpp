@@ -320,6 +320,31 @@ int run_inside_app_bundle(const fs::path& root) {
         CHECK(ans.valid_rpc && !ans.is_error && has(ans.text, "NEXUS_CAIRN_MCP_HELPER_USED"));
     }
 
+    // 2c. The notes nexus itself kept for this session are given to the helper beside the AI's store (v1's cairnPrevious):
+    // it reads them, writes nothing there, and reads no other session's.
+    {
+        CHECK(!has(call_seat_tool(eng, emma_sid, 106, "nexus_cairn", [] {
+            broker::JsonValue a = broker::JsonValue::make_object();
+            a.set("action", broker::JsonValue::make_string("index"));
+            return a;
+        }()).text, "KEPT="));
+        const fs::path kept = state_dir / "cairn";
+        for (const std::string& session : {std::to_string(emma_sid), std::string("9999")}) {
+            fs::create_directories(kept / session);
+            (void)::chmod((kept / session).c_str(), 0700);
+            write_file(kept / session / "kept.txt", "of-" + session + "\n", 0600);
+        }
+        (void)::chmod(kept.c_str(), 0700);
+        broker::JsonValue args = broker::JsonValue::make_object();
+        args.set("action", broker::JsonValue::make_string("index"));
+        const McpToolAnswer ans = call_seat_tool(eng, emma_sid, 107, "nexus_cairn", args);
+        std::printf("OBSERVED v2 [nexus_cairn index beside kept notes]: isError=%s text=%s\n",
+                    ans.is_error ? "true" : "false", one_line(ans.text).c_str());
+        std::fflush(stdout);
+        CHECK(ans.valid_rpc && !ans.is_error && has(ans.text, "KEPT=of-" + std::to_string(emma_sid)));
+        CHECK(!has(ans.text, "OTHER=") && !has(ans.text, "WROTE") && !fs::exists(kept / std::to_string(emma_sid) / "new.txt"));
+    }
+
     // 3a. nexus_roadmap `{"action":"example"}`.
     {
         broker::JsonValue args = broker::JsonValue::make_object();
@@ -395,6 +420,10 @@ int stage_bundle_and_reexec() {
         "#!/bin/sh\n"
         "while IFS= read -r _line || [ -n \"$_line\" ]; do :; done\n"
         "printf 'NEXUS_CAIRN_MCP_HELPER_USED argv=%s\\nNo notes yet.\\n' \"$1\"\n"
+        "[ -n \"$4\" ] || exit 0\n"
+        "(read -r kept < \"$4/kept.txt\" && printf 'KEPT=%s\\n' \"$kept\") 2>/dev/null\n"
+        "(read -r other < \"$4/../9999/kept.txt\" && printf 'OTHER=%s\\n' \"$other\") 2>/dev/null\n"
+        "(: > \"$4/new.txt\" && printf 'WROTE\\n') 2>/dev/null\n"
         "exit 0\n",
         0755);
     write_file(

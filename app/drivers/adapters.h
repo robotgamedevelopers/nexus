@@ -5,6 +5,7 @@
 #include "agent_requests.h"
 #include "claude_child_runs.h"
 #include "agy_reply.h"
+#include "file_edit.h"
 #include "image_fit.h"
 #include "json.h"
 #include "meter.h"
@@ -175,7 +176,9 @@ public:
     std::string encode_goal_query() const;
     // Codex: "/goal <objective>" or "/goal clear" as its thread's request, whose answer is read as the query's is. Empty
     // for anything else.
-    std::string encode_goal_command(std::string_view command) const;
+    // Each has an id of its own, which the Goal that answers it names.
+    std::string encode_goal_command(std::string_view command);
+    const std::string& last_goal_request() const { return goal_request_; }
     // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
@@ -187,6 +190,13 @@ public:
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
     // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
     bool account_check_failed() const { return account_check_failed_; }
+    // Codex says it could not load nexus's own tools (v1 drivers/rpc/nexus_rpc/driver.py Rpc.read): the Error for it, of the
+    // turn if one is open. False: the line says nothing of the kind. Another server's failure, and once the AI's thread is
+    // known a sub-agent's, are none.
+    bool take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    // Whether they failed: this driver has no nexus tools and is ended.
+    bool tools_failed() const { return tools_failed_; }
+    bool take_tools_failed() { return std::exchange(tools_failed_, false); }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -373,6 +383,9 @@ public:
     std::string active_mcp_title() const;
     void clear_mcp_calls() { active_mcp_calls_.clear(); }
 
+    // Whether the AI's own turn is in a call of an MCP tool, not a sub-agent's. Codex's alone says so.
+    bool in_own_call() const { return !own_calls_.empty(); }
+
     void set_agent_parent_context(AgentParentContext ctx);
     void set_parent_model_effort(std::string model, std::string effort);
     // The ACP session's listed model/effort options, for /model (session_settings.cpp): the configId v1's acp_select
@@ -405,6 +418,9 @@ public:
     std::size_t active_child_count() const { return active_children_.size(); }
     // tool_use_id entries for counted Claude tasks. Uncounted foreground bash is absent.
     std::size_t claude_tool_task_count() const { return claude_tool_to_task_.size(); }
+    // The edits of scripts (*.star) that the harness's own tools have done since the last call: Claude's Edit, MultiEdit and
+    // Write, each at its result, and none that failed.
+    std::vector<FileEdit> take_file_edits() { return std::exchange(file_edits_, {}); }
     std::size_t claude_bg_tool_use_count() const { return claude_bg_tool_uses_.size(); }
     std::vector<std::string> active_child_labels() const;
     std::vector<std::pair<std::string, std::string>> active_child_runs() const;
@@ -538,6 +554,9 @@ private:
     mutable std::map<std::uint64_t, std::string> account_checks_;
     std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
     bool account_check_failed_ = false;
+    bool tools_failed_ = false;
+    std::string goal_request_;
+    std::uint64_t goal_requests_ = 0;
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);
@@ -578,7 +597,7 @@ private:
     std::optional<proto::Error> grok_completion_refusal_;    // a limit prompt_complete told, for the prompt's answer
     mutable bool grok_stop_said_ = false;                    // the open turn was told to stop (encode_stop)
     bool host_spent_ = false;
-    std::string agy_cut_;       // Antigravity's prompt ended before completion, by its stopReason; the turn's steers still run
+    std::string agy_end_;       // Antigravity's prompt has ended, by this stopReason; the turn's steers still run
     AgyReply agy_reply_;
     std::map<std::string, std::string> claude_task_run_id_;  // active Claude task_id -> run_id
     std::map<std::string, std::string> claude_foreground_;   // foreground local_bash task_id -> run_id
@@ -601,6 +620,8 @@ private:
     // rest, a turn of its own is to come for it. Counted from the end of the turn it ended in.
     std::optional<std::uint64_t> claude_hand_over_ms_;
     bool claude_requested_ = false;                          // Claude has begun a request since its last result
+    std::map<std::string, FileEdit> claude_edits_;           // of the game's scripts, by tool_use_id, until its result
+    std::vector<FileEdit> file_edits_;                       // done, not taken yet
     std::set<std::string> claude_bg_tool_uses_;              // pending background launch tool_use_ids
     std::map<std::string, std::string> claude_fg_tool_to_task_; // foreground Agent tool_use_id -> task_id
     ClaudeChildRuns claude_runs_;                            // each Claude child's model, effort and label
@@ -719,6 +740,8 @@ private:
     bool saw_prompt_reply_ = false;
     std::uint64_t last_reply_ms_ = 0;
     std::set<std::string> parent_tools_;
+    void note_own_calls(const JsonValue& doc);
+    std::set<std::string> own_calls_;
     struct ClaudeSteer {
         std::uint64_t steer_id = 0;
         std::string uuid;

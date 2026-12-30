@@ -143,14 +143,14 @@ void stopped() {
     std::vector<nexus::app::jobs::ReserveLease> leases;
     check(st && nexus::app::engine::A2ReserveStore(*st).load(capacity, leases).ok() && capacity == 8 && leases.empty(),
           "the pool has eight slots, all free");
-    check(r.notices("cairns").find("does not read them yet") != std::string::npos &&
+    check(r.notices("cairns").find("read") == std::string::npos &&      // nexus_cairn reads them beside the AI's own
               r.notices("services").find("nothing in v2 starts services yet") != std::string::npos,
           "what nothing in v2 uses yet is named");
-    check(r.notices("tool_grants").find("give nothing yet: birch reserve.set") != std::string::npos &&
+    check(r.notices("tool_grants").find("give nothing in v2 yet: birch reserve.set") != std::string::npos &&
               r.notices("tool_grants").find("registry.machine.set") == std::string::npos,
           "so is a power v2 does not ask the grants for: " + r.notices("tool_grants"));
-    check(r.notices("fleet_config").find("do not read it yet") != std::string::npos &&
-              r.notices("reserve").find("does not use that pool yet") != std::string::npos &&
+    check(r.notices("fleet_config").find("does not work in v2 yet") != std::string::npos &&
+              r.notices("reserve").find("slots, 8, is carried, but nexus_reserve does not work in v2 yet: it refuses every call") != std::string::npos &&
               r.notices("dashboards").find("`asked-every` is carried") != std::string::npos &&
               r.notices("credential_names").empty(),
           "and what else is carried for later");
@@ -220,7 +220,7 @@ void grants() {
         r.import();
         const std::string said = r.notices("tool_grants");
         check(r.same("tool-grants") && (said.find("grants nothing in v2") == std::string::npos) == good &&
-                  (said.find(secret) != std::string::npos) == (line == secret),
+                  said.find(secret) == std::string::npos,      // v2 asks for that power: nothing to say
               "a line v1 takes or not (" + line + "): " + said);
     }
     Run none;
@@ -239,7 +239,7 @@ void untrusted() {
     fs::create_symlink("log.jsonl", r.v1 + "/cairn/1/other.jsonl");
     fs::create_hard_link(r.v1 + "/cairn/1/log.jsonl", r.v1 + "/cairn/1/log2");
     fixture_put(r.v1 + "/reserve/capacity", "many\n");
-    fixture_put(r.v1 + "/nexus-config/credentials.json", "{\"version\":");
+    check(::chmod((r.v1 + "/nexus-config/credentials.json").c_str(), 0666) == 0, "chmod");
     fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js --claude /made/up/old-claude\n"
                                    "driver claude /made/up/node /made/up/main.js\n"
                                    "primary-driver codex [\"/made/up/python\", \"--binary\", \"/made/up/two  words\"]\n"

@@ -4,6 +4,7 @@
 #include "app/broker/ssh_login.h"
 #include "core/platform/platform.h"
 #include "app/broker/confined_io.h"
+#include "app/broker/project_shell.h"
 #include "app/broker/registry_tool.h"
 #include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_job.h"
@@ -1228,21 +1229,41 @@ bool commit_copy_from(const BrokerRunPlan& plan, const std::string& scratch_dir,
                                      plan.stage->target.rel, why, cancel);
 }
 
+// v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
+std::function<void()> ssh_job_keeper(OwnedWorkLedger& ledger, const CallerContext& caller, const BrokerRunPlan& plan) {
+    return [&ledger, ai = caller.ai_name, session = session_number(caller), host = plan.target, job = plan.ssh_job,
+            what = ssh_job::job_what(plan.target, plan.ssh_job, plan.ssh_command)] {
+        const std::string prefix = "nexus_ssh job " + job + " on " + host;
+        for (const OwnedWorkItem& item : ledger.list(ai)) {
+            if (item.what == prefix || item.what.rfind(prefix + ":", 0) == 0) return;
+        }
+        std::string own_id, own_err;
+        const std::pair<std::string, std::string> at{host, job};
+        if (ledger.declare(ai, what, "", "nexus_ssh action wait, host " + host + ", job " + job, own_id, own_err, session, &at)) {
+            ledger.link_ssh_job(ai, host, job, own_id);
+        } else {
+            std::fprintf(stderr, "nexus-server: %s of %s runs on and is not on its ledger: %s\n", prefix.c_str(), ai.c_str(), own_err.c_str());
+        }
+    };
+}
+
 BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& plan, const CommandOutput& out,
                              OwnedWorkLedger& ledger) {
     const std::string& action = plan.action;
     const std::string& host = plan.target;
     if (action == "login") return finish_ssh_login(plan, out);
-    // v1 _record_ssh_ledger: a run the machine may still be running is on the caller's ledger until a wait finds it ended.
-    const auto declare_job = [&] {
-        std::string own_id, own_err;
-        const std::pair<std::string, std::string> at{host, plan.ssh_job};
-        if (ledger.declare(caller.ai_name, ssh_job::job_what(host, plan.ssh_job, plan.ssh_command), "",
-                           "nexus_ssh action wait, host " + host + ", job " + plan.ssh_job, own_id, own_err,
-                           session_number(caller), &at)) {
-            ledger.link_ssh_job(caller.ai_name, host, plan.ssh_job, own_id);
+    const auto declare_job = [&] { out.keep_job ? out.keep_job() : ssh_job_keeper(ledger, caller, plan)(); };
+    if (out.call_ended) {
+        // v1 _call: what waited here is over, and the job on the machine is not. One the person's message ended is not put on
+        // the ledger, as in v1: the answer names it. It is when the harness gave the call up as well, since no one reads that.
+        std::string text = kProjectShellInterrupted;
+        const bool runs = action == "wait" || out.stdout_text.find("nexus-job-started " + plan.ssh_job) != std::string::npos;
+        if ((action == "run" && out.interrupted) || action == "wait") {
+            text += "\n" + ssh_job::left_running_words(host, plan.ssh_job, runs);
+            if (action == "run" && (!out.by_message || out.unread)) declare_job();
         }
-    };
+        return BrokerInfraResult{true, false, std::move(text), plan.capability, host, action, plan.domain, plan.key_names};
+    }
     if (!out.spawn_error.empty()) {
         std::string text = "SSH ERROR: " + out.spawn_error;
         if (out.interrupted && (action == "run" || action == "wait")) {
@@ -1275,7 +1296,7 @@ BrokerInfraResult finish_ssh(const CallerContext& caller, const BrokerRunPlan& p
         const ssh_job::JobReply r = ssh_job::job_reply(
             host, plan.ssh_job, plan.timeout_seconds,
             out.timed_out ? std::optional<int>() : std::optional<int>(out.exit_code), body, out.truncated);
-        if (action == "run" && r.said == "running") {
+        if (action == "run" && (r.said == "running" || (out.unread && !r.completed && r.said != "refused"))) {
             declare_job();
         } else if (action == "wait" && r.completed) {
             std::string own_id, rel_err;
@@ -1493,6 +1514,10 @@ BrokerRunPlan plan_github(const CallerContext& caller, const JsonValue& args, co
 }
 
 BrokerInfraResult finish_github(const BrokerRunPlan& plan, const CommandOutput& out) {
+    if (out.call_ended) {
+        return BrokerInfraResult{true, false, kProjectShellInterrupted, plan.capability, plan.target, plan.action, plan.domain,
+                                 plan.key_names};
+    }
     if (!out.spawn_error.empty()) {
         return BrokerInfraResult{false, false, "GITHUB ERROR: " + out.spawn_error, plan.capability, plan.target,
                                  plan.action, plan.domain, plan.key_names};
@@ -2540,6 +2565,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
         ai_project_dir = dir.ai_work_root_base + "/" + caller.ai_name;
     }
 
+    std::string session_notes_dir;
     NovaBridgeFinishKind finish_kind = NovaBridgeFinishKind::GenericHelper;
     std::string bin_name;
     std::vector<std::string> cli_argv;
@@ -2789,6 +2815,18 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
             bin_name = "nexus-cairn";
             finish_kind = NovaBridgeFinishKind::McpSidecarStderrOnFail;
             cli_argv = {"mcp-call", store_dir, sess_id};
+            // The store nexus kept for this session itself (v1 src/server/drivers.cpp:2898-2906, cairnPrevious): read beside
+            // the AI's own, and copied into it by import.
+            const std::string& id = caller.session_id;
+            if (!dir.server_dir.empty() && !id.empty() && id.find_first_not_of("0123456789") == std::string::npos) {
+                const std::string kept = dir.server_dir + "/cairn/" + id;
+                std::error_code kept_ec;
+                const auto there = std::filesystem::symlink_status(kept, kept_ec).type();
+                // One that could not be looked at is named all the same, and its run is given no way to it: the helper says so
+                // to a call that needs it, and to no other.
+                if (there != std::filesystem::file_type::not_found) cli_argv.push_back(kept);
+                if (there == std::filesystem::file_type::directory) session_notes_dir = kept;
+            }
             stdin_payload = dump_json(strip_timeout_seconds_key(args));
         } else {
             bin_name = "nova-cairn";
@@ -3284,6 +3322,7 @@ NovaBridgePreparedCall prepare_nova_bridge_call(
     prep.working_directory = std::move(working_dir);
     prep.argv_after_bin = std::move(cli_argv);
     prep.first_argv = std::move(first_argv);
+    prep.session_notes_dir = std::move(session_notes_dir);
     // As v1's sandboxEnv (tools/nova/main.go): a sandbox run is the AI's own command, so it gets no NOVA_* setting.
     prep.clean_env = tool_name == "nexus_sandbox" ? minimal_safe_env(inherited_env)
                                                   : clean_nova_bridge_env(inherited_env, caller);

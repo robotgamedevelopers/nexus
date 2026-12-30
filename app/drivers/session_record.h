@@ -50,9 +50,10 @@ public:
     // Far over the store's own compaction limit (4 MiB of journal), which writes the whole store: one piece costs one.
     static constexpr std::size_t kPieceBytes = 64u * 1024u * 1024u;
 
-    // `piece_bytes`: how much of the transcripts goes in one transaction.
-    explicit SessionRecords(store::Store& store, std::size_t piece_bytes = kPieceBytes)
-        : store_(store), piece_bytes_(piece_bytes) { look(); }
+    // `piece_bytes`: how much of the transcripts goes in one transaction. `now_ms`: the clock a commit gives the entries it
+    // stores first their time by, while it is not 0; with none they keep what they have.
+    explicit SessionRecords(store::Store& store, std::size_t piece_bytes = kPieceBytes, const std::uint64_t* now_ms = nullptr)
+        : store_(store), piece_bytes_(piece_bytes), now_ms_(now_ms) { look(); }
 
     // The session a `driver_session` record is of, with its transcript. Not ok: the record, or its log, is corrupt.
     // `move_over`: the record still has a transcript in it, so it is to be committed once.
@@ -93,6 +94,7 @@ private:
 
     store::Store& store_;
     std::size_t piece_bytes_;
+    const std::uint64_t* now_ms_;
     std::map<std::string, Log> logs_;
     std::map<std::string, std::uint64_t> highest_;   // the highest generation any entry of an id is or was in
 };

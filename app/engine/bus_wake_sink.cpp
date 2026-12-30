@@ -146,10 +146,13 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     // A ranked replay can join the queue during a refused start. It spends no retry;
     // fresh mail behind it can then reach the ordinary held-start retry path.
-    const drivers::BusGive give{req.session_id, req.expected_attempt,
+    drivers::BusGive give{req.session_id, req.expected_attempt,
                                 req.peer_mail || req.includes_unknown_peer, req.replay_order,
                                 req.startup_replay || (replay && held_start),
-                                req.includes_self_wake && req.peer_mail};
+                                req.includes_self_wake && req.peer_mail, req.shown_ids};
+    // Mail v1 held has its entry already, whichever way it goes.
+    std::vector<std::string> shown = req.bus_shown;
+    drivers_.leave_out_shown(sid, req.shown_before, shown, &give.ids);
     if (!replay && snap->open_turn != 0) {
         if (req.is_turn_open_steer) {
             // A cut can return an unwritten steer directly to the driver's queue.
@@ -164,7 +167,7 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
             }
             using Failure = drivers::DriverSessionManager::SteerFailure;
             Failure failure = Failure::Other;
-            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, req.bus_shown, &failure);
+            const auto st = drivers_.steer_bus_turn(sid, req.prompt, give, std::move(shown), &failure);
             if (failure == Failure::Uncertain) {
                 out.kind = bus::WakeDeliveryOutcome::Kind::DispatchedPendingConfirm;
                 out.detail = "steer delivery could not be confirmed for driver session " + sid;
@@ -195,8 +198,6 @@ bus::WakeDeliveryOutcome EngineBusWakeSink::deliver(const bus::WakeDeliveryReque
     }
     std::uint64_t turn_id = 0;
     bool delivery_uncertain = false;
-    std::vector<std::string> shown = req.bus_shown;
-    drivers_.leave_out_shown(sid, req.shown_before, shown);
     const auto st = drivers_.submit_bus_prompt(sid, req.prompt, give, &turn_id, /*is_peer=*/req.peer_talk, std::move(shown),
                                                &delivery_uncertain);
     if (delivery_uncertain) {

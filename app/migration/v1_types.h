@@ -324,20 +324,29 @@ struct V1BusReceipt {
     std::uint64_t counter = 0;
 };
 
+// All a session no AI could show holds, which stays in v1: said in numbers, never given to an AI by a guess.
+struct V1OfNoAi {
+    std::size_t entries = 0;
+    std::size_t prompts = 0;     // not sent: the driver's, the queued ones, and the one it was to go on with
+    std::size_t messages = 0;    // other AIs' it was not given, or that a cut turn would have had given again
+    bool open_turn = false, goal = false, ended_work = false;
+};
+
 struct V1StoreState {
     bool present = false;
     std::uint64_t next_session = 1;
     std::uint64_t snapshot_seq = 0;
     std::uint64_t replayed_records = 0;
-    std::uint64_t cut_tail_bytes = 0;
+    std::uint64_t cut_tail_bytes = 0;    // at the log's end, no whole record: as after a crash
+    bool log_held_by_snapshot = false;   // the damage is inside what the snapshot holds: nothing is lost
     std::map<std::uint64_t, V1Session> sessions;
     std::map<std::string, std::uint64_t> raw_applied;
     std::vector<V1Ownership> ownerships;
     std::map<std::string, V1Presence> latest_presence;
     std::vector<V1BusReceipt> bus_receipts;
     std::map<std::string, std::uint64_t> client_counters;
-    // Sessions no AI could show, taken out of `sessions` for every kind of the import (importer_v1_state.h): how many entries each has.
-    std::map<std::uint64_t, std::size_t> of_no_ai;
+    // Sessions no AI could show, taken out of `sessions` for every kind of the import (importer_v1_state.h).
+    std::map<std::uint64_t, V1OfNoAi> of_no_ai;
 };
 
 // ---- server/notes (wakes, timers, board + attached files) ----

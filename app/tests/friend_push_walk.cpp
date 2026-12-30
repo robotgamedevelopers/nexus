@@ -9,7 +9,8 @@
 // AIs a and b (ada, bo) are there at the start; c (cy) is added during the walk. Ticks are half of kCoalesceMs. The
 // steps recorded, each with what the bus holds after it: give (the notes left an AI, on the turn it opened or in one of
 // their own), open, close, kids, stop, prompt (the end of a stop), add, mask (nexus_bus_status notify), tick. A steer
-// into a running turn, and a prompt whose driver refuses it, are no step: a note given then is one the model refuses.
+// into a running turn, and a prompt or a note's own turn whose driver refuses it, are no step: a note given then is one the
+// model refuses. The person's prompt waits then, and its turn opens as any does; the note stays with the bus.
 #include "friends_rig.h"
 #include "walk.h"
 
@@ -140,14 +141,21 @@ private:
             return;
         }
         if (random_.below(4) == 0) {
-            // Its driver takes nothing: the turn does not open, and what would have ridden on it stays.
+            // Its driver takes nothing: the turn does not open, and what would have ridden on it stays. The person's words are
+            // kept in the queue, and open the turn once the driver takes them; the notes ride on it then.
             giving([&] {
                 rig_.log(ai).refuse_writes = true;
-                if (rig_.person(ai, "go").is_ok()) friends_rig::rig_fail("a refused write opened a turn of " + ai);
+                if (const auto st = rig_.person(ai, "go"); !st.is_ok()) friends_rig::rig_fail("a refused prompt was not kept for " + ai + ": " + st.message());
                 rig_.log(ai).refuse_writes = false;
             });
             if (held().count(ai) != 0 || joined().count(ai) != 0) ++refused_;
             if (rig_.snap(ai).open_turn != 0) friends_rig::rig_fail("a refused write left a turn of " + ai);
+            if (rig_.snap(ai).queue.size() != 1) friends_rig::rig_fail("a refused prompt does not wait once for " + ai);
+            // Not observed in between: a prompt of the person's that waits shows as work already, as v1's does, and the model has
+            // one step for that and the turn.
+            giving([&] { rig_.poll(ai); });
+            if (rig_.snap(ai).open_turn == 0 || !rig_.snap(ai).queue.empty()) friends_rig::rig_fail("a kept prompt opened no turn of " + ai);
+            opened(ai);
             return;
         }
         giving([&] {
@@ -165,6 +173,23 @@ private:
         a.working = false;
         rig_.observe();
         record("close", ai);
+    }
+
+    // No driver takes a line: news nobody asked for opens no turn, waits in no queue and stays with the bus.
+    void refuse_news() {
+        const auto refuse = [&](bool on) {
+            for (const auto& [ai, id] : rig_.sid) rig_.log(ai).refuse_writes = on;
+        };
+        const std::size_t before = events();
+        refuse(true);
+        std::string woken;
+        giving([&] { woken = rig_.wake_one(); });
+        refuse(false);
+        if (!woken.empty() || events() != before) friends_rig::rig_fail("refused news was given to " + woken);
+        for (const auto& [ai, id] : rig_.sid) {
+            const auto& s = rig_.snap(ai);
+            if (!s.queue.empty() || (s.open_turn != 0) != ais_.at(ai).working) friends_rig::rig_fail("refused news was kept for " + ai);
+        }
     }
 
     void step() {
@@ -231,6 +256,7 @@ private:
                 record("tick", "ada");
                 return;
             case 7: {
+                if (random_.below(4) == 0) refuse_news();
                 std::string woken;
                 giving([&] { woken = rig_.wake_one(); });
                 if (!woken.empty()) opened(woken);

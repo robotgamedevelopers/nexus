@@ -65,13 +65,42 @@ void words() {
     auto t = said();
     CHECK(fresh_session_summary("ada", t, "Water them.", false, false) ==
           std::string(kSaid) + "[nexus: the person's prompt follows.]\n\n");
-    t.push_back(item(Item::Kind::UserPrompt, "Water them.", true));
-    CHECK(fresh_session_summary("ada", t, "Water them.", true, true) ==
-          std::string(kSaid) + "[nexus: the bus message follows.]\n\n");
+    t.push_back(item(Item::Kind::UserPrompt, "Water them."));
+    CHECK(fresh_session_summary("ada", t, "Water them.", false, true) ==
+          std::string(kSaid) + "[nexus: the person's prompt follows.]\n\n");
     // With no other AI's message in it, the heading says nothing of them.
     CHECK(fresh_session_summary("ada", {item(Item::Kind::UserPrompt, "Beans.")}, "", false, false) ==
           "[nexus: this conversation with ada continues in a fresh harness session. Its newest entries so far, oldest first:]\n"
           "The person: Beans.\n[nexus: the person's prompt follows.]\n\n");
+}
+
+// A prompt whose entry the transcript has: what is told ends before it, by which message or prompt the entry shows and not by
+// its words, which another entry can have. Messages given together end it before the first of them.
+void before_its_own_entry() {
+    const auto shows = [](Item::Kind kind, std::string text, std::string source) {
+        Item i = item(kind, std::move(text));
+        i.source = std::move(source);
+        return i;
+    };
+    const auto envelope = [](const std::string& id, const std::string& says) {
+        return "Nexus message from birch (id " + id + ")\nSent: 2026-09-21T13:47:00Z\n\n" + says;
+    };
+    auto t = said();
+    const std::string ends = "[nexus: the bus message follows.]\n\n";
+    for (const char* id : {"nx-2-01", "nx-2-02", "nx-2-03"}) t.push_back(shows(Item::Kind::Bus, "nexus/birch\nThe roof leaks.", id));
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-01", "The roof leaks."), true, true) == std::string(kSaid) + ends);
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-02", "See (id nx-2-01) above."), true, true) ==
+          std::string(kSaid) + "Message bus: nexus/birch\n  The roof leaks.\n" + ends);
+    CHECK(fresh_session_summary("ada", t, envelope("nx-2-01", "The roof leaks.") + "\n\n" + envelope("nx-2-02", "The roof leaks."),
+                                true, true) == std::string(kSaid) + ends);
+    // The person's, said twice and both waiting: each by the name of its entry, a line of nexus's before its words or not.
+    t = said();
+    t.push_back(shows(Item::Kind::UserPrompt, "Go on.", "v1-waiting-0"));
+    t.push_back(shows(Item::Kind::UserPrompt, "Go on.", "v1-waiting-1"));
+    const std::string follows = "[nexus: the person's prompt follows.]\n\n";
+    CHECK(fresh_session_summary("ada", t, "Go on.", false, true, "v1-waiting-0") == std::string(kSaid) + follows);
+    CHECK(fresh_session_summary("ada", t, "[nexus: again]\n\nGo on.", false, true, "v1-waiting-1") ==
+          std::string(kSaid) + "The person: Go on.\n" + follows);
 }
 
 void bound() {
@@ -230,6 +259,48 @@ void another_account() {
     }
     CHECK(old_id == 0 && started == 1 && summed == 1);
     CHECK(goes_with_the_turn(*mgr->session("7")) && mgr->session("7")->vendor_session_id == "new-one");
+}
+
+// The AI's directory is another than the one its conversation was held in: Claude keeps a conversation by its directory, so
+// the old one is not asked for, and the first prompt has the summary (v1 supervisor.cpp:2183-2212).
+void another_directory() {
+    for (const bool recorded : {true, false}) {     // where it was held is in its record, or only where it worked until now
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dir", st::OpenOptions{}, store).is_ok());
+        SessionSnapshot s = owing();
+        s.config.harness = Harness::Claude;
+        s.config.binary = "/usr/bin/claude";
+        s.config.account_home = "/srv/harness/claude/ada";
+        s.vendor_session_id = "019a53cc-3333-7ccc-8ccc-000000000003";
+        if (recorded) s.vendor_session_dir = "/srv/ada";
+        s.summary_owed = false;
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+        std::vector<std::string> writes;
+        MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+            writes.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-d", "/srv", mgr, {}, 1000).is_ok());
+        mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        SessionConfig cfg = mgr->session("7")->config;
+        cfg.project_dir = "/srv/ada-moved";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, 2000).is_ok());
+        CHECK(host.spawned_specs().size() == 1);
+        const auto& argv = host.spawned_specs()[0].argv;
+        CHECK(std::find(argv.begin(), argv.end(), "--resume") == argv.end());
+        CHECK(std::count_if(writes.begin(), writes.end(), [](const std::string& w) {
+                  return w.find("fresh harness session") != std::string::npos && w.find("Water them.") != std::string::npos;
+              }) == 1);
+    }
 }
 
 void lost(Harness harness, bool is_peer) {
@@ -444,10 +515,12 @@ void record() {
 
 int main() {
     words();
+    before_its_own_entry();
     bound();
     carried();
     too_long_with_it();
     another_account();
+    another_directory();
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }

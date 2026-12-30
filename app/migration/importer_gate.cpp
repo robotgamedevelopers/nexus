@@ -50,6 +50,9 @@ struct Owed {
     std::uint64_t working = 0;
     std::uint64_t goal_turn = 0;                 // the continuation is a goal command
     std::set<std::uint64_t> waiting_goals, queued_goals;  // which of them are
+    std::uint64_t model_limit = 0;               // the continuation waits for another model
+    std::vector<std::string> refused;            // the accounts whose limit it reached
+    std::string account, model;                  // what the session was imported on
 };
 
 Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
@@ -96,6 +99,14 @@ Status decode_owed(const std::string& key, const store::Bytes& raw, Owed& out) {
             of->insert(place);
         }
     }
+    if (v.minor == 1) return Status::Ok();
+    std::uint64_t accounts = 0;
+    if (!u64(out.model_limit) || !u64(accounts) || accounts > view.field_count()) return Status::Corrupt(where + " is short of its limit");
+    out.refused.resize(static_cast<std::size_t>(accounts));
+    for (auto& account : out.refused) {
+        if (!str(account)) return Status::Corrupt(where + " is short of its limit");
+    }
+    if (!str(out.account) || !str(out.model)) return Status::Corrupt(where + " is short of its limit");
     return Status::Ok();
 }
 
@@ -104,6 +115,26 @@ Queued goal_command(const std::string& text, bool shown) {
     Queued q{text, false, false, shown};
     q.command = true;
     return q;
+}
+
+// A continuation v1 held at a limit is held so by v2 (app/drivers/limit_moves.cpp): at a model's for the person, as v1 shows it
+// after a restart too, and at an account's until the server has looked for another, unless the person named that account (v1.0.80
+// src/server/supervisor.cpp awaitingRotation, src/server/drivers.cpp). On another account or model since, it goes on.
+bool held_at_limit(const Owed& o, drivers::SessionSnapshot& snap) {
+    using Waits = drivers::SessionSnapshot::Limit::Waits;
+    const auto& on = snap.config;
+    const bool of_model = o.model_limit != 0;
+    if (snap.next_account) return false;
+    if (of_model ? on.account != o.account || on.model != o.model
+                 : std::find(o.refused.begin(), o.refused.end(), on.account) == o.refused.end()) {
+        return false;
+    }
+    snap.limit = {};
+    snap.limit.of_model = of_model;
+    snap.limit.request = true;
+    snap.limit.waits = of_model || snap.account_pinned ? Waits::Left : Waits::Account;
+    if (snap.limit.waits == Waits::Account) snap.limit.tried = o.refused;
+    return true;
 }
 
 std::string str_of(const store::Bytes& b) { return std::string(b.begin(), b.end()); }
@@ -182,7 +213,8 @@ Status v1_as_imported(store::Fs& os, const GateOptions& opts, std::vector<std::s
         const std::string file = opts.to + "/nexus-config/identities.json";
         std::error_code ec;
         const auto put = std::filesystem::symlink_status(file, ec).type();
-        const bool there = put != std::filesystem::file_type::not_found && put != std::filesystem::file_type::none;
+        if (put == std::filesystem::file_type::none) return Status::IoError("release: lstat " + file + ": " + ec.message());
+        const bool there = put != std::filesystem::file_type::not_found;
         for (std::string& line : definitions) {
             if (there && line.rfind(kNoDefinition, 0) == 0) {
                 line = file + " was put there after the import, which found none in v1: check that v2 reads it, and that the "
@@ -305,7 +337,12 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         notices.push_back("v1's window directory " + dir + " does not open, so what was typed there since the import is not known");
         return Status::Ok();
     }
-    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "tab-layout.json"}) {
+    // Every file the import takes something from (importer_window.cpp).
+    for (const char* rel : {"composers.txt", "kept-drafts.txt", "ui-layer.json", "session-quiet.txt", "quiet.txt", "text-scale.txt", "config",
+                            "tab-layout.json", "tab-order.txt", "selected-tab.txt"}) {
+        const bool of_tabs = std::string_view(rel).substr(0, 4) == "tab-" || std::string_view(rel) == "selected-tab.txt";
+        // The last two stand for a layout that is not there or does not read: with one, the import did not look at them.
+        if (of_tabs && std::string_view(rel) != "tab-layout.json" && then.count(rel) == 0) continue;
         std::string bytes, now;
         bool exists = false;
         const Status st = window->read_file(rel, bytes, exists);
@@ -314,7 +351,7 @@ Status window_since(store::Fs& os, const GateOptions& opts, std::vector<std::str
         // One that was looked for and not there has a line that says so.
         const bool had = was != then.end() && was->second.find(kV1Absent) == std::string::npos;
         if (st.ok() && now == (had ? was->second : std::string())) continue;
-        std::string& changed = std::string_view(rel) == "tab-layout.json" ? tabs : typed;
+        std::string& changed = of_tabs ? tabs : typed;
         changed += (changed.empty() ? "" : ", ") + std::string(rel);
     }
     if (!typed.empty()) {
@@ -502,11 +539,18 @@ private:
             const bool told = (!o.waiting.empty() && o.waiting.front() == kV1SwitchedPrompt) ||
                               std::find(o.waiting.begin(), o.waiting.end(), kV1InterruptedPrompt) != o.waiting.end();
             if (o.open_turn == 0 && !o.continuation.empty()) {
+                const bool limited = held_at_limit(o, snap);
                 if (o.goal_turn != 0) {
                     front.push_back(goal_command(o.continuation, true));
+                    front.back().unfinished = limited;
+                } else if (limited) {
+                    front.push_back(Queued{o.continuation, v1_bus_prompt(o.continuation), false, true});
+                    front.back().source = kV1ContinuedSource;
+                    front.back().unfinished = true;     // v2 puts the words to continue before it as it goes
                 } else {
                     front.push_back(Queued{std::string(kV1ContinueNote) + o.continuation, v1_bus_prompt(o.continuation),
                                            false, true});
+                    front.back().source = kV1ContinuedSource;
                 }
                 ++rep_.shown_prompts;
             } else if ((o.open_turn != 0 || o.working != 0) && !told) {
@@ -540,6 +584,7 @@ private:
                     continue;
                 }
                 front.push_back(Queued{p, v1_bus_prompt(p), false, true});
+                front.back().source = v1_waiting_source(i);
                 ++rep_.shown_prompts;
             }
             for (std::size_t i = 0; i < o.queued.size(); ++i) {
@@ -548,23 +593,14 @@ private:
                 ++rep_.person_prompts;
             }
         }
-        if (const auto it = held_.find(id); it != held_.end()) {
+        // A held message's entry stays where v1 shows it, and says which message it is: given, it is not shown again
+        // (DriverSessionManager::leave_out_shown).
+        if (const auto it = held_.find(id); it != held_.end() && archived_.count(id) != 0) {
             for (bus::BusMessage& m : it->second) {
-                if (archived_.count(id) != 0) {
-                    // v1 keeps it with the archived session; so does the bus, which gives nothing to one.
-                    m.stage = bus::MessageStage::Held;
-                    m.hold_reason = "the session it was sent to is archived";
-                    ++archived_mail;
-                    continue;
-                }
-                // The bus writes a message's entry when it gives it, and v1 wrote one when it arrived: that one goes, so
-                // that the message is in the transcript once, where the AI got it.
-                const std::string shown = m.from_ai + "\n" + (m.subject.empty() ? m.body : m.subject + "\n\n" + m.body);
-                const auto entry = std::find_if(snap.transcript.rbegin(), snap.transcript.rend(), [&](const auto& x) {
-                    return x.kind == drivers::SessionSnapshot::TranscriptItem::Kind::UserPrompt && x.peer &&
-                           (x.text == shown || x.text == "nexus/" + shown);
-                });
-                if (entry != snap.transcript.rend()) snap.transcript.erase(std::next(entry).base());
+                // v1 keeps it with the archived session; so does the bus, which gives nothing to one.
+                m.stage = bus::MessageStage::Held;
+                m.hold_reason = "the session it was sent to is archived";
+                ++archived_mail;
             }
             if (archived_mail != 0) {
                 rep_.notices.push_back("session " + id + " is archived: " + std::to_string(archived_mail) +
@@ -640,7 +676,9 @@ Status release_v1_gate(const GateOptions& opts, GateReport& report) {
     // An import that wrote no records (a v1 with neither a session store nor notes) held nothing back. One that did, and
     // whose store is gone, is no import any more.
     struct stat sst {};
-    if (::lstat((opts.to + "/store").c_str(), &sst) != 0 && errno == ENOENT) {
+    const bool no_store = ::lstat((opts.to + "/store").c_str(), &sst) != 0;
+    if (no_store && errno != ENOENT) return Status::IoError("release: lstat " + opts.to + "/store: " + std::strerror(errno));
+    if (no_store) {
         if (!wrote.none) {
             return Status::Refused("release: the v2 store this import wrote, " + opts.to + "/store, is not there", kImportAgain);
         }

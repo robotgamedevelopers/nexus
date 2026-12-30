@@ -937,7 +937,6 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
     }
 
     std::vector<V1Change> changes;
-    std::uint32_t skipped_changes = 0;
     for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
         const std::uint8_t kind = r.u8();
         std::vector<std::uint8_t> frame_buf;
@@ -982,8 +981,9 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
                 get_v1_archived(in, c.info);
             }
         } else if (framed) {
-            ++skipped_changes;
-            continue;
+            why = "its change " + std::to_string(i + 1) + " of " + std::to_string(n) + " is of kind " + std::to_string(kind) +
+                  ", which this import does not know: what it says would be lost";
+            return false;
         } else {
             why = "unknown unframed change kind";
             return false;
@@ -1010,15 +1010,6 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
             out.sessions[session_id].info.ai_name = legacy_tab;
             out.sessions[session_id].info.harness = "claude";
         }
-    }
-
-    if (framed && n > 0 && skipped_changes == n) {
-        if (session_id == 0 || out.sessions.find(session_id) == out.sessions.end()) {
-            why = "skipped-only record names unknown session";
-            return false;
-        }
-        if (!client.empty()) out.raw_applied[client] = num;
-        return true;
     }
 
     if (!changes.empty()) {
@@ -1076,24 +1067,31 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
     return true;
 }
 
-bool whole_record_past_cut(const std::vector<std::uint8_t>& log, std::size_t cut_pos,
-                           std::uint64_t last_seq, std::uint64_t& max_seq_out) {
-    max_seq_out = 0;
-    bool found = false;
+// The whole records behind the place where the log's run of them breaks off.
+struct WholePast {
+    std::uint64_t highest = 0;   // the highest number among them; 0: there is none
+    std::size_t last_end = 0;    // where the last of them ends
+};
+
+// Every offset is tried, since the damage may have hit a header. A number is one of this log's only within the log's length of
+// where it broke off, or of the snapshot: the run may have broken off at the first record, and that one may follow the snapshot.
+WholePast whole_records_past(const std::vector<std::uint8_t>& log, std::size_t cut_pos, std::uint64_t last_seq, std::uint64_t snap_seq) {
+    WholePast out;
+    const auto near = [&log](std::uint64_t seq, std::uint64_t to) { return (seq > to ? seq - to : to - seq) <= log.size(); };
     for (std::size_t at = cut_pos; log.size() - at >= kV1RecordHdr; ++at) {
         const std::uint8_t* p = log.data() + at;
         const std::uint32_t n = get_u32_le(p);
         if (n == 0 || n > log.size() - at - kV1RecordHdr) continue;
         const std::uint64_t seq = get_u64_le(p + 8);
-        if (seq <= last_seq || seq - last_seq > log.size()) continue;
+        if (seq <= last_seq || !(near(seq, last_seq) || (snap_seq != 0 && near(seq, snap_seq)))) continue;
         std::uint32_t crc = v1_crc(p, 4);
         crc = v1_crc(p + 8, 8 + static_cast<std::size_t>(n), crc);
         if (crc != get_u32_le(p + 4)) continue;
-        found = true;
-        if (seq > max_seq_out) max_seq_out = seq;
-        at += kV1RecordHdr + n - 1;
+        out.highest = std::max(out.highest, seq);
+        out.last_end = at + kV1RecordHdr + n;
+        at = out.last_end - 1;
     }
-    return found;
+    return out;
 }
 
 } // namespace
@@ -1174,18 +1172,27 @@ Status parse_v1_store_bytes(const std::vector<std::uint8_t>& snapshot_bytes,
             pos += kV1RecordHdr + n;
         }
 
-        if (pos < log_bytes.size()) {
-            std::uint64_t max_past = 0;
-            if (whole_record_past_cut(log_bytes, pos, last_good_seq, max_past)) {
-                if (snap_seq == 0 || max_past > snap_seq) {
-                    return Status::Corrupt("v1 store/log has mid-log corruption before whole uncovered records");
-                }
-            }
-            out.cut_tail_bytes = log_bytes.size() - pos;
+        // What v1.0.80 makes of a log that does not end whole (src/store/journal.cpp open): a torn end is cut, and one that is
+        // damaged only inside what the snapshot holds is left for the snapshot. Whole records behind a broken one v1 puts aside
+        // in a file and goes on without them, and says so in its log; an import would lose them unsaid, so it stops.
+        const std::uint64_t held = std::max(snap_seq, last_good_seq);
+        const std::string place = "store/log is damaged at byte " + std::to_string(pos) +
+                                  (last_good_seq == 0 ? std::string(", its first record") : ", after record " + std::to_string(last_good_seq));
+        out.cut_tail_bytes = log_bytes.size() - pos;
+        const WholePast past = whole_records_past(log_bytes, pos, last_good_seq, snap_seq);
+        if (past.highest > held) {
+            return Status::Corrupt("v1's " + place + ", with whole records behind the damage, up to record " + std::to_string(past.highest) +
+                                   ": they would be lost");
         }
-
-        if (!recs.empty() && snap_seq > 0 && last_good_seq < snap_seq && out.cut_tail_bytes == 0) {
-            return Status::Corrupt("v1 store/log ends before snapshot sequence");
+        const std::uint64_t reached = std::max(last_good_seq, past.highest);
+        if (reached != 0 && reached < snap_seq) {
+            return Status::Corrupt("v1's store/log ends at record " + std::to_string(reached) + ", and its store/snapshot stands for records up to " +
+                                   std::to_string(snap_seq) + ": the two are not of one store as v1 left it");
+        }
+        out.log_held_by_snapshot = last_good_seq < snap_seq && past.highest == snap_seq;
+        if (out.log_held_by_snapshot && !recs.empty() && past.last_end != log_bytes.size()) {
+            return Status::Corrupt("v1's " + place + ", and does not end with the last record its store/snapshot holds: v1 itself does not "
+                                   "open such a store");
         }
 
         for (const auto& [seq, payload] : recs) {
@@ -1493,6 +1500,8 @@ Status parse_v1_drivers(std::string_view text, V1DriverTable& out) {
             w = line.find_first_not_of(" \t", sp);
             if (w == std::string_view::npos) break;
         }
+        // Who the AI of v1's installer is (src/server/driver_table.cpp): nothing a harness is started by.
+        if ((words[0] == "primary-admin" && words.size() == 1) || (words[0] == "primary-name" && words.size() == 2)) continue;
         if (words.size() < 2) {
             return Status::Corrupt("server/drivers: malformed line");
         }
@@ -1967,7 +1976,8 @@ Status check_flock_not_busy(const std::string& lock_target) {
 #if !defined(_WIN32)
     std::error_code ec;
     const auto st = fs::symlink_status(lock_target, ec);
-    if (ec || !fs::exists(st)) return Status::Ok();
+    if (st.type() == fs::file_type::none) return Status::IoError("could not look at the lock target " + lock_target);
+    if (!fs::exists(st)) return Status::Ok();
     if (fs::is_symlink(st)) {
         return Status::Refused("refusing symlink lock target: " + lock_target);
     }
@@ -2001,7 +2011,8 @@ Status walk_dir_digests(const std::string& root, const std::string& scope,
                         const std::string& rel_prefix, std::vector<V1FileDigest>& out) {
     std::error_code ec;
     const auto root_st = fs::symlink_status(root, ec);
-    if (ec || !fs::exists(root_st)) return Status::Ok();
+    if (root_st.type() == fs::file_type::none) return Status::IoError("could not look at " + root);
+    if (!fs::exists(root_st)) return Status::Ok();
     if (fs::is_symlink(root_st)) {
         return Status::Refused("refusing symlink directory at " + root);
     }
@@ -2261,6 +2272,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
                 if ((cst.st_mode & 0022) != 0) {
                     return Status::Refused("credentials.json is writable by group/others");
                 }
+            } else {
+                return Status::IoError("could not look at credentials.json");
             }
 #endif
             out.registry.credentials_present = true;
@@ -2319,12 +2332,14 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
         const std::string acc_root = paths.v1_server_dir + "/accounts";
         std::error_code ec;
         const auto acc_st = fs::symlink_status(acc_root, ec);
-        if (!ec && fs::exists(acc_st)) {
+        if (acc_st.type() == fs::file_type::none) return Status::IoError("could not look at " + acc_root);
+        if (fs::exists(acc_st)) {
             if (fs::is_symlink(acc_st)) return Status::Refused("refusing symlink accounts/ dir");
             std::vector<fs::path> acct_dirs;
             for (fs::directory_iterator it(acc_root, ec), end; !ec && it != end; it.increment(ec)) {
                 acct_dirs.push_back(it->path());
             }
+            if (ec) return Status::IoError("directory listing failed at " + acc_root);
             std::sort(acct_dirs.begin(), acct_dirs.end());
             for (const fs::path& adir : acct_dirs) {
                 const auto ast = fs::symlink_status(adir, ec);
@@ -2341,6 +2356,7 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
                 for (fs::directory_iterator sit(adir, ec), send; !ec && sit != send; sit.increment(ec)) {
                     sfiles.push_back(sit->path());
                 }
+                if (ec) return Status::IoError("directory listing failed at " + adir.string());
                 std::sort(sfiles.begin(), sfiles.end());
                 for (const fs::path& sf : sfiles) {
                     const std::string sname = sf.filename().string();
@@ -2405,7 +2421,8 @@ Status load_v1_world_quiesced(const V1LoadPaths& paths, V1World& out, bool quies
     if (!paths.v1_client_dir.empty()) {
         std::error_code ec;
         const auto cst = fs::symlink_status(paths.v1_client_dir, ec);
-        if (!ec && fs::exists(cst)) {
+        if (cst.type() == fs::file_type::none) return Status::IoError("could not look at " + paths.v1_client_dir);
+        if (fs::exists(cst)) {
             if (fs::is_symlink(cst)) return Status::Refused("refusing symlink ~/.nexus/client");
             out.client.present = true;
             std::string txt, hist;

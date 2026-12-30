@@ -277,6 +277,13 @@ public:
         bool* out_changed = nullptr,
         std::optional<EvalLimits> compile_limits = std::nullopt);
 
+    // The game trees as they were read: the one in use, and the one the last look refused, by module name. `refused` is empty
+    // when that look refused none, or could not read it whole.
+    struct GameTrees {
+        std::map<std::string, std::string> in_use, refused;
+    };
+    [[nodiscard]] GameTrees game_trees();
+
     [[nodiscard]] ReloadResult reload_if_changed(
         const std::string& dir_path,
         const std::vector<std::string>& prelude_dirs = {},

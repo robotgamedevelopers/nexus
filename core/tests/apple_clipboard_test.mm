@@ -4,6 +4,7 @@
 //
 // With --board, run in a desktop login: the same through a pasteboard of the test's own, all at once, the pixels added
 // after, and never to a later copy. The person's clipboard is never touched. It fails where there is no pasteboard.
+#include "window/apple_clipboard.h"
 #include "window/apple_pasteboard.h"
 
 #include <cstdio>
@@ -57,8 +58,18 @@ void what_a_copy_holds() {
     check(clipboard_item(ClipboardContent{{}, {}, kJpeg, "image/x-other"}).types.count == 0, "no image of a kind it has no name for");
     check(clipboard_item(ClipboardContent{"cut in a character \xe2\x82", {}, nullptr, {}}).types.count == 0, "nor text that is none");
 
+    // Each kind is one a paste takes, before its pixels are there.
+    for (const char* kind : {"image/png", "image/jpeg", "image/gif", "image/webp"}) {
+        NSPasteboardItem* alone = clipboard_item(ClipboardContent{{}, {}, kJpeg, kind});
+        check(alone.types.count == 1 && [mac_image_types() containsObject:alone.types.firstObject], kind);
+    }
+
     const auto rgba = two_by_three();
     NSBitmapImageRep* pixels = clipboard_pixels(rgba.data(), 2, 3);
+    MacClipboard held;
+    held.other_image = [pixels representationUsingType:NSBitmapImageFileTypeJPEG properties:@{}];
+    const WindowEvent paste = make_clipboard_event(nexus::core::interface::InputKind::paste, held);
+    check(held.other_image.length != 0 && paste.image != nullptr && paste.image_bytes != 0 && !paste.read_failed, "a JPEG is pasted as a PNG");
     check_pixels(pixels.TIFFRepresentation);
     check_pixels([pixels representationUsingType:NSBitmapImageFileTypePNG properties:@{}]);
 }
@@ -79,6 +90,7 @@ void on_a_board() {
                   read(board, @"public.jpeg") == *kJpeg, what);
     };
     whole("its text, its HTML and the image's own bytes, byte for byte");
+    check(bytes_of(read_mac_pasteboard(board).other_image) == *kJpeg, "and pasted at once it is the image");
     check(add_pixels_to(board, first, rgba.data(), 2, 3), "its pixels are added");
     whole("beside what was there");
     check_pixels([board dataForType:NSPasteboardTypeTIFF]);

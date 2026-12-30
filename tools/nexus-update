@@ -94,14 +94,24 @@ def held(path):
         os.close(at)
 
 
+def begun(pid):
+    """When the process with this number began; None when none runs."""
+    out = subprocess.run(["/bin/ps", "-o", "stat=,lstart=", "-p", str(pid)], capture_output=True, text=True,
+                         env={**os.environ, "LC_ALL": "C"}).stdout.split(None, 1)
+    return None if len(out) < 2 or out[0].startswith("Z") else time.mktime(time.strptime(out[1].strip(), "%a %b %d %H:%M:%S %Y"))
+
+
 def holder(state):
     """The process that runs nexus on this state; 0 when none does, -1 when one does and its lock does not say which: it writes
-    its number just after it has the lock, and takes it out just before it lets go."""
+    its number just after it has the lock, and takes it out just before it lets go. A number that was left there may be another
+    program's by now: that one began after it was written. ps says the second it began in; Linux may be one off."""
     path = state / "client.sock.lock"
     if not held(path):
         return 0
-    number = re.match(r"[1-9]\d*", path.read_text())
-    return int(number[0]) if number else -1
+    with open(path) as f:
+        at, number = os.fstat(f.fileno()).st_mtime, re.fullmatch(r"([1-9]\d*)\n", f.read())
+    since = number and begun(number[1])
+    return int(number[1]) if since and since <= at + (0 if sys.platform == "darwin" else 1) else -1
 
 
 def any_there(pids):
@@ -176,16 +186,39 @@ class Update:
     def end(self, pid):
         """Asked once, and waited for however long it takes: it will end, and nobody else would open it again."""
         family = [pid, *children(pid).values()]
-        os.kill(pid, signal.SIGTERM)
+        now = holder(self.state)    # right before it is asked
+        if now not in (0, pid):
+            raise Stop(f"process {pid} was nexus, and is not known to be now")
+        if now:
+            os.kill(pid, signal.SIGTERM)
         began, told = time.monotonic(), 60
         # The lock is free a moment before the process is gone, and until then `open` would only bring that one to the front.
         while self.there(family):
+            again = self.opened_again(family)
+            if again:
+                say(f"nexus was opened again meanwhile (process {again[0]}): it is asked to end too")
+                family += again
             if time.monotonic() - began > told:
                 say(f"nexus (processes {' '.join(map(str, family))}) has not ended after {told} s; it was asked to, and is waited for. "
                     "Does it hang: SWITCH-STEPS.md, F1, says from when on `kill -9` of these is right. This then goes on by itself")
                 told += 60
             time.sleep(0.1)
         say(f"nexus has ended (process {pid})")
+
+    def opened_again(self, family):
+        """The processes of another nexus than the one that was asked, which is asked now: launchd opens it again when it crashed as
+        it ended, or was killed because it hung. None: there is none, or this look failed and the next one finds it."""
+        try:
+            pid = holder(self.state)
+            if pid <= 0 or pid in family:
+                return []
+            those = [pid, *children(pid).values()]
+            if holder(self.state) != pid:   # right before it is asked
+                return []
+            os.kill(pid, signal.SIGTERM)
+            return those
+        except (OSError, ValueError):
+            return []
 
     def there(self, family):
         """Whether nexus or one of these processes is there. A look that fails says nothing, and is taken again: it was asked to
@@ -350,10 +383,11 @@ def apart(out):
 
 def main():
     home = Path.home()
+    beside = Path("/Applications/nexus.app")    # where tools/nexus-switch puts it: the one in the home is v1's then
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["go", "back"])
     p.add_argument("app", nargs="?", type=Path, help="go: the new app")
-    p.add_argument("--installed", type=Path, default=home / "Applications/nexus.app")
+    p.add_argument("--installed", type=Path, default=beside if beside.exists() else home / "Applications/nexus.app")
     p.add_argument("--state", type=Path, default=home / ".nexus-v2")
     p.add_argument("--dir", type=Path, default=home / ".nexus/updates", help="where the log and the app from before are")
     p.add_argument("--after", type=float, default=5, help="seconds from the answer to the end of nexus (5)")

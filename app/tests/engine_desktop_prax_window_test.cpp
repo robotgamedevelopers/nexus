@@ -824,16 +824,15 @@ void test_live_edits(const char* repo_root) {
         draw();
     }
 
-    // A broken edit: the last good window, and a line under its header in the theme's danger colour.
+    // A broken edit: the last good window, and nothing in it that says so.
     const auto good = rgba;
     save(source + "\ndef broken(:\n");
     require(!desktop.window().starlark_last_error().empty(), "the broken edit is refused");
-    require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()), "the header is the last good one");
-    require(!std::equal(good.begin(), good.end(), rgba.begin()), "with a line that says so under it");
+    require(std::equal(good.begin(), good.end(), rgba.begin()), "the window is the last good one, pixel for pixel");
     save(source);
     require(std::equal(good.begin(), good.begin() + 74 * kW * 4, rgba.begin()) &&
                 desktop.window().starlark_last_error().empty(),
-            "mended, the line is gone");
+            "mended, it is the same");
 
     // Reduce Motion, from the system to the pixels: the selected tab breathes, stands, and breathes again. The system is
     // asked once a second, not at each frame.

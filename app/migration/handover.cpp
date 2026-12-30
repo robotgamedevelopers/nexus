@@ -1272,7 +1272,8 @@ Status HandoverEngine::acquire_quiesce_locks(const V1LoadPaths& paths) {
     std::error_code ec;
     if (!paths.v1_server_dir.empty()) {
         const auto sst = fs::symlink_status(paths.v1_server_dir, ec);
-        if (!ec && fs::exists(sst)) {
+        if (sst.type() == fs::file_type::none) return Status::IoError("could not look at " + paths.v1_server_dir);
+        if (fs::exists(sst)) {
             if (fs::is_symlink(sst) || !fs::is_directory(sst))
                 return Status::Refused("refusing symlink or non-directory v1_server_dir: " + paths.v1_server_dir);
             for (const char* sub : {"/store", "/supervise"}) {
@@ -1287,7 +1288,11 @@ Status HandoverEngine::acquire_quiesce_locks(const V1LoadPaths& paths) {
     }
     if (!paths.v1_client_dir.empty()) {
         const auto cst = fs::symlink_status(paths.v1_client_dir, ec);
-        if (!ec && fs::exists(cst)) {
+        if (cst.type() == fs::file_type::none) {
+            release_quiesce_locks();
+            return Status::IoError("could not look at " + paths.v1_client_dir);
+        }
+        if (fs::exists(cst)) {
             if (fs::is_symlink(cst) || !fs::is_directory(cst)) {
                 release_quiesce_locks();
                 return Status::Refused("refusing symlink or non-directory v1_client_dir: " + paths.v1_client_dir);

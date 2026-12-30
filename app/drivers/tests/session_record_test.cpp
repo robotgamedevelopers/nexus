@@ -2,6 +2,7 @@
 // older build loses nothing, and what is broken is set aside and never guessed at. A store in memory, no real time.
 #include "sessions.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -455,6 +456,60 @@ void test_nobodys_entries_go() {
     CHECK(left.size() == 1 && left[0].key == mine && b.items().size() == 1);
 }
 
+// Every entry is kept with when it was first stored, by the server's clock, as v1's Hub::storeCommit does, and keeps that
+// time whatever comes after. One an old record has no time for has none made up.
+void test_each_entry_keeps_its_time() {
+    Bench b;
+    Item imported = entry("imported");
+    imported.at_ms = 1700000000123u;
+    b.old_store({entry("untimed"), imported});
+    b.manage();
+    std::uint64_t turn = 0;
+    CHECK(b.mgr->submit_prompt("7", "go", &turn, false, 1800000005000u).is_ok());
+    const auto say = [&](const proto::DriverMessage& m, std::uint64_t now_ms) {
+        b.host.enqueue_stdout_all(proto::encode_driver_message(m));
+        CHECK(b.mgr->poll_session("7", 0, now_ms).is_ok());
+    };
+    say(proto::Text{turn, "Half a "}, 1800000006000u);
+    CHECK(b.mgr->append_mid_turn_notice("7", "a note").is_ok());
+    say(proto::Text{turn, "reply."}, 1800000007000u);
+    say(proto::Done{turn, proto::Outcome::Ok, {}, {}}, 1800000008000u);
+    const auto times = [&] {
+        std::vector<std::uint64_t> all;
+        for (const auto& i : b.items()) all.push_back(i.at_ms);
+        return all;
+    };
+    const std::vector<std::uint64_t> said{0, 1700000000123u, 1800000005000u, 1800000006000u, 1800000006000u, 1800000008000u};
+    CHECK(times() == said);
+    b.reopen_store();
+    b.manage();     // no clock yet
+    CHECK(times() == said);
+    CHECK(b.mgr->append_mid_turn_notice("7", "before the clock").is_ok() && b.items().back().at_ms == 0);
+    CHECK(b.mgr->submit_prompt("7", "again", nullptr, false, 1800000009000u).is_ok());
+    const auto later = times();     // what was cut goes on first: the prompt may wait
+    CHECK(later.size() >= 7 && later[6] == 1800000009000u && std::equal(said.begin(), said.end(), later.begin()));
+    CHECK(std::count(later.begin(), later.end(), std::uint64_t{0}) == 1);
+    // The whole in one record, as a build before the log had it, and read from there.
+    const auto whole = whole_session_record(*b.store, "7");
+    SessionSnapshot read;
+    CHECK(whole && decode_session_record(st::ByteSpan(whole->value), read).is_ok() && read.transcript.size() == later.size());
+    for (std::size_t i = 0; i < later.size(); ++i) CHECK(read.transcript[i].at_ms == later[i]);
+    b.reopen_store();
+    b.manage();
+    const auto read_again = times();    // and what the start says of the cut turn
+    CHECK(read_again.size() >= later.size() && std::equal(later.begin(), later.end(), read_again.begin()));
+
+    TranscriptList<Item> list{entry("1")};
+    list.time_new_entries(5);
+    list.append_text(0, "+");
+    list.set_text(0, "other");
+    list.push_back(entry("2"));
+    list.insert(list.begin(), entry("0"));
+    const TranscriptList<Item> copy = list;
+    copy.time_new_entries(9);
+    CHECK(copy[0].at_ms == 9 && copy[1].at_ms == 5 && copy[2].at_ms == 9 && copy.same() == 0);
+}
+
 void test_the_list() {
     TranscriptList<Item> a{entry("1"), entry("2"), entry("3")};
     CHECK(a.same() == 0 && a.stored_as() == 0);
@@ -479,6 +534,7 @@ void test_the_list() {
 
 int main() {
     test_deferred_command_survives_recovery_and_a_second_open();
+    test_each_entry_keeps_its_time();
     test_the_list();
     test_a_change_writes_what_changed();
     test_an_old_store_opens_and_is_moved_over();

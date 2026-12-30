@@ -45,10 +45,12 @@ Status DriverSessionManager::set_goal(const std::string& session_id, std::string
         const bool in_turn = snap.open_turn != 0 && rt.proc && !rt.closing_since_ms && !snap.stopped_by_person &&
                              !turn_stopping(rt);
         if (in_turn && snap.config.harness == Harness::Codex && rt.codex_boot == Runtime::CodexBoot::Ready) {
-            if (snap.goal_clear_owed && !clear) {
-                if (Status ws = write_codex_goal(rt, std::string(kGoalClear), true); !ws.is_ok()) return ws;
-            }
-            return write_codex_goal(rt, command, clear);
+            rt.prompt_unwritten = false;
+            Status ws = Status::ok();
+            if (snap.goal_clear_owed && !clear) ws = write_codex_goal(rt, std::string(kGoalClear), true);
+            if (ws.is_ok()) ws = write_codex_goal(rt, command, clear);
+            if (ws.is_ok() || !rt.prompt_unwritten) return ws;
+            // Codex had died: it waits behind the turn, as a prompt does.
         }
         // Not while the open turn's own prompt waits for a turn of Claude's own: it goes after that prompt, once, as what
         // is queued does (take_queue). Nor while a message on its way into the turn waits for its pictures: it goes in
@@ -172,7 +174,7 @@ Status DriverSessionManager::goal_into_turn(Runtime& rt, const std::string& comm
     written = rt.adapter->in_flight_steers().count(steer_id) != 0;
     if (!written) return ss;
     note_goal_command(rt, rt.snap.open_turn, command);
-    if (command != kGoalClear) show_in_turn(rt, command, was_peer);
+    if (command != kGoalClear) show_in_turn(rt, command, was_peer, true);
     rt.take.steered.push_back({steer_id, command});     // given back when the turn fails, and said when its driver goes
     return persist_session(rt.snap);
 }
@@ -188,6 +190,7 @@ void DriverSessionManager::note_goal_command(Runtime& rt, std::uint64_t turn, st
 }
 
 void DriverSessionManager::settle_goal_turn(Runtime& rt, std::uint64_t turn, bool carried_out, std::size_t given_back) const {
+    if (rt.settings.codex_command_answered) rt.settings.codex_command.clear();  // the thread holds it, and goes on with it after a turn
     if (rt.settings.goal_turn != turn) return;
     const bool cut = rt.discard_steers_for_turn == turn || rt.take.stopped_turn == turn;
     if (rt.snap.config.harness == Harness::Claude && !cut && !rt.settings.goal_clears && rt.settings.goal_waits > given_back)
@@ -214,19 +217,35 @@ void DriverSessionManager::end_goal_on_stop(Runtime& rt) const {
     snap.goal.clear();
     snap.goal_next_ms = 0;
     rt.goal_clear_tried = false;
+    rt.settings.codex_command.clear();
+}
+
+void DriverSessionManager::put_back_goal(Runtime& rt, std::uint64_t failed_turn) const {
+    std::string command = std::exchange(rt.settings.codex_command, {});
+    // A clear that nexus owes goes by itself before the next prompt.
+    if (command.empty() || (command == kGoalClear && rt.snap.goal_clear_owed)) return;
+    auto& queue = rt.snap.queue;
+    // One typed since waits already, for a driver that had died: the thread holds one goal, the last one set.
+    if (std::any_of(queue.begin(), queue.end(), [](const auto& p) { return p.command; })) return;
+    SessionSnapshot::QueuedPrompt again{std::move(command), false, false, true};
+    again.command = true;
+    const bool behind = failed_turn != 0 && rt.settings.codex_command_turn == failed_turn && !queue.empty();
+    queue.insert(queue.begin() + (behind ? 1 : 0), std::move(again));
 }
 
 Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& command, bool shown) {
     const std::string line = rt.adapter->encode_goal_command(command);
     if (line.empty()) return Status::refused("not a goal command");
     const auto entries = rt.snap.transcript.size();
+    const bool was_tried = rt.goal_clear_tried;
+    const bool was_asked = rt.settings.codex_asked;
     if (command == kGoalClear) {
         rt.goal_clear_tried = true;
     } else {
         rt.settings.codex_asked = true;
     }
     if (!shown && rt.snap.open_turn != 0) {
-        show_in_turn(rt, command, rt.snap.open_turn_is_peer);
+        show_in_turn(rt, command, rt.snap.open_turn_is_peer, true);
     } else if (!shown) {
         rt.snap.transcript.push_back(
             SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt, 0, command, false});
@@ -234,9 +253,17 @@ Status DriverSessionManager::write_codex_goal(Runtime& rt, const std::string& co
     // Written first, stored as gone from the queue after: a server that dies in between gives it again to a fresh Codex,
     // whose thread holds one goal, the last one set. The other way round it would be lost.
     if (const Status ws = rt.proc->write_line(line); !ws.is_ok()) {
+        // Codex was asked nothing: a prompt that waits for the next driver, as any other whose driver had died.
         rt.snap.transcript.resize(entries);
+        rt.goal_clear_tried = was_tried;
+        rt.settings.codex_asked = was_asked;
+        rt.prompt_unwritten = true;
         return ws;
     }
+    rt.settings.codex_command = command;
+    rt.settings.codex_command_turn = rt.snap.open_turn;
+    rt.settings.codex_command_answered = false;
+    rt.settings.codex_request = rt.adapter->last_goal_request();
     const Status ps = command == kGoalClear ? persist_session(rt.snap) : persist_session_given(rt.snap, BusGivenAs::Sending);
     if (!ps.is_ok()) rt.snap.transcript.resize(entries);
     return ps;

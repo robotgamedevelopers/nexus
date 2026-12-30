@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
 
     auto do_submit = [&](const std::string& ai, std::uint64_t c, const std::string& tool,
                          std::uint64_t started_ms, std::uint64_t deadline_ms,
-                         bool should_throw = false) -> std::uint64_t {
+                         bool should_throw = false, bool first_of_two = false) -> std::uint64_t {
         const std::uint64_t expected_id = next_job + 1;
         const engine::AsyncConnectionTag tag{c, conn_gen[static_cast<std::size_t>(c)]};
         ext_group_alive[static_cast<std::size_t>(expected_id)] = true;
@@ -153,6 +153,7 @@ int main(int argc, char** argv) {
         spec.tool_name = tool;
         spec.started_at_ms = started_ms;
         spec.deadline_ms = deadline_ms;
+        spec.more_follows = first_of_two;
         spec.work = [should_throw](const std::atomic<bool>&) -> std::string {
             if (should_throw) throw std::runtime_error("boom");
             return "finish";
@@ -178,7 +179,7 @@ int main(int argc, char** argv) {
         ext_group_alive[static_cast<std::size_t>(jid)] = after && after->state == engine::AsyncJobState::running;
         next_job = jid;
         drain_allowed = false;
-        emit("submit", ai, c, jid, tag.generation, "finish");
+        emit(first_of_two ? "submit_step" : "submit", ai, c, jid, tag.generation, "finish");
         return jid;
     };
 
@@ -513,6 +514,31 @@ int main(int argc, char** argv) {
     do_worker_finish(ji);
     do_deliver();
     do_drain_check(900000, /*expect_allowed=*/true);
+
+    // 12. The first of a call's two jobs is done and its reply waits: a cancel, or a stop of its AI, takes the reply's place, once;
+    //     a job with nothing behind it is over, and keeps its reply.
+    for (const bool stop : {false, true}) {
+        const auto jk = do_submit("emma", 1, "nexus_ssh", 900000, 0, false, /*first_of_two=*/true);
+        do_worker_finish(jk);
+        if (stop) {
+            pending_kind[jk] = "stop";
+            coord.on_ai_stopped("emma");
+            emit("stop_ai", "emma", 1, 1, 1, "stop");
+            coord.on_ai_resumed("emma");
+            emit("resume_ai", "emma", 1, 1, 1, "finish");
+        } else {
+            expect(coord.cancel_job(jk), "a step that waited could not be cancelled");
+            pending_kind[jk] = "cancel";
+            emit("cancel_step", "emma", 1, jk, conn_gen[1], "cancel");
+            expect(!coord.cancel_job(jk), "a step was cancelled twice");
+        }
+        do_deliver();
+        expect(delivered.back().kind == (stop ? "stop" : "cancel"), "a step went on that had been ended");
+    }
+    const auto jl = do_submit("emma", 1, "nexus_github", 900000, 0);
+    do_worker_finish(jl);
+    expect(!coord.cancel_job(jl), "a job that was over was cancelled");
+    do_deliver();
 
     // Additional seeded steps up to args.steps - 2 if requested.
     walk::Random rnd(args.seed);

@@ -57,7 +57,10 @@ bool v1_ai_gone(const V1Registry& roster, bool present, const std::string& ai);
 std::vector<std::pair<std::string, std::string>> v1_cut_mail(const V1StoreState& store, std::uint64_t id, const V1Session& s);
 
 // The prompts waiting for the driver of session `id` as v1's next start finds them (importer_sessions.cpp).
-std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone);
+// `places`: where each stood in driver.waiting (kNotWaiting: put before them).
+inline constexpr std::size_t kNotWaiting = static_cast<std::size_t>(-1);
+std::vector<std::string> v1_waiting_prompts(const V1StoreState& store, std::uint64_t id, const V1Session& s, bool gone,
+                                            std::vector<std::size_t>* places = nullptr);
 
 // Of those, the other AIs' messages of an AI that is off duty: v1 gives it none until it is back (src/server/supervisor.cpp:
 // the oldest prompt that is no message goes before them), and v2's driver gives what waits for it in order. So they are not
@@ -81,6 +84,20 @@ std::string v1_native_id(std::string_view prompt);
 inline constexpr std::uint8_t kV1ContextBoundary = 4;
 std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept;
 
+// A session as a notice names it to the person: its number, its AI, and its name when it has one.
+std::string v1_tab(std::uint64_t id, const V1SessionInfo& info);
+
+// How the notices of what is left out on purpose begin, behind their number or their tab: the acceptance counter counts them by these
+// (app/tests/engine_import_accept.cpp left_out).
+inline constexpr const char* kOfNoAi = " names no AI";
+inline constexpr const char* kLeftCleared = " from before the last /clear of ";
+inline constexpr const char* kLeftClearedMail = " a /clear put behind it before it was given";
+inline constexpr const char* kLeftSettings = ": its model and effort are not set";
+inline constexpr const char* kGoalNotCarried = "This session's goal was not carried on: its conversation did not go on. Type /goal with it to set it again:\n\xe2\x80\xa2 ";
+inline constexpr const char* kLeftGoal = ": its goal was held by a conversation that does not go on";
+inline constexpr const char* kLeftUnsent = ": it was closed for good with unsent prompts";
+inline constexpr const char* kLeftCut = ": an entry comes with its beginning only";
+
 // The server id in a v2 store's bus registry; empty when it has no registry.
 [[nodiscard]] Status v2_server_of(const store::Store& st, std::string& out);
 
@@ -94,7 +111,7 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key);
 // Why v1 does not read `rel`, a file or directory below its root that another login could have written (its ReadOwned and
 // ownerPath: this login's, with no write for its group or the others); empty when only this login can. A link is the reader's
 // to refuse, and one that is missing is empty too.
-std::string v1_others_can_write(const V1Source& v1, const std::string& rel);
+[[nodiscard]] Status v1_others_can_write(const V1Source& v1, const std::string& rel, std::string& why);
 
 // The bus's own name for a v1 instance: v1 writes none for the default instance of an AI that has none named, v2 says "local".
 std::string v2_instance(std::string_view v1_instance);

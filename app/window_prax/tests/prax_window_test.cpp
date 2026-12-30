@@ -122,19 +122,6 @@ bool draw(Game& game, PraxWindow& window, const std::string& state, const std::s
     return true;
 }
 
-std::string json_string(const std::string& s) {
-    std::string out = "\"";
-    for (const char c : s) {
-        if (c == '"' || c == '\\') out.push_back('\\');
-        if (c == '\n') {
-            out += "\\n";
-            continue;
-        }
-        out.push_back(c);
-    }
-    return out + "\"";
-}
-
 // A tree the engine must refuse, and why it says it did.
 void refused(PraxWindow& window, const std::string& tree, const std::string& why_has, const std::string& what) {
     std::string error;
@@ -518,23 +505,16 @@ int main() {
     const auto edited_label = window.box("tab:3:label");
     check(edited_label && edited_label->text == "BO", "the edited tab_title is drawn on the next frame");
 
-    // 4. A broken edit: the last good view stays, with the error shown in the words the game gives.
+    // 4. A broken edit: the last good view stays.
     write_file(tabs_file, source + "\ndef broken(:\n");
     const auto broken = game.host.reload_game_tree_if_changed(game.root, &changed);
     check(!broken.ok && !changed && !broken.error.empty(), "a script that does not compile is refused");
-    const std::string shown = game.must("with_error", "[" + last_good + "," + json_string(broken.error) + ",{}]");
-    check(window.frame(shown, 13.0, 640.0f, 200.0f, error), "the last good view with the error is drawn: " + error);
+    check(window.frame(last_good, 13.0, 640.0f, 200.0f, error), "the last good view is drawn: " + error);
     const auto kept = window.box("tab:3:label");
-    const auto banner = window.box("script_error");
     check(kept && kept->text == "BO", "the last good view is still drawn");
-    check(banner && banner->text.rfind("script error: ", 0) == 0 &&
-              banner->text.size() > std::string("script error: ").size() &&
-              banner->text.find(" - showing the last good version") != std::string::npos,
-          "the error is shown over the last good view");
-    check(banner && banner->w > 0.0f, "the error line is laid out");
 
     // 5. An edit that compiles (its own test passes) and fails when the view runs on a tab the test does not hold:
-    // the call fails, and the last good view is drawn with its error.
+    // the call fails, with its reason.
     const auto upper_at = source.find(upper);
     check(upper_at != std::string::npos, "the edited return is there");
     if (upper_at == std::string::npos) return 1;
@@ -546,12 +526,6 @@ int main() {
     const auto failed =
         game.call("tab_view", R"([{"tabs":{"tabs":[{"id":"4","kind":"ai","ai":"cy","title":"crash"}],"selected":"4"}},{}])");
     check(!failed.ok && !failed.error.empty(), "the view fails when it runs");
-    const std::string runtime = game.must("with_error", "[" + last_good + "," + json_string(failed.error) + ",{}]");
-    check(window.frame(runtime, 14.0, 640.0f, 200.0f, error), "the last good view with the runtime error is drawn");
-    const auto runtime_banner = window.box("script_error");
-    check(runtime_banner && runtime_banner->text.rfind("script error: ", 0) == 0 && window.box("tab:3:label"),
-          "a view that fails to run leaves the last good view, with its error");
-
     // 6. As the window engine's painter: the whole window, with the hand-drawn picture under the header, pixel for
     // pixel; a click on a tab chooses it; a drag moves it; a press that began on the hand-drawn picture, and its
     // release over the header, are not the window's; a refused tree leaves the last one.

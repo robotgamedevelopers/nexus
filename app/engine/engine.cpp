@@ -2464,6 +2464,7 @@ Status UnifiedServerEngine::open_components(
     bus_ = std::make_unique<bus::BusEngine>(*bus_backend_, *bus_clock_, *bus_scanner_, *bus_wake_sink_, bus_opts);
     drivers_->set_limit_chooser(true);
     look_at_import_hold(true);
+    drivers_->set_script_edited([this](const std::string& ai, const drivers::FileEdit& edit) { script_edited(ai, edit); });
     drivers_->set_ai_stopped([this](const std::string& ai) { return bus_ && bus_->stopped(bus::ascii_lower(ai)); });
     drivers_->set_return_summary(
         [this](const std::string& sid) {
@@ -2563,6 +2564,19 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // One that is no longer in the person's list is no AI of this nexus: nothing is taken for it, and its senders are told
+        // of what waited. Only by files that were read whole: an AI that is not there is otherwise unknown, not gone.
+        if (loaded.files_present && !loaded.incomplete && !loaded.fell_back) {
+            for (const auto& ai : before_roster.ais) {
+                const bool listed = std::any_of(roster_ais_.begin(), roster_ais_.end(), [&ai](const std::string& name) {
+                    return bus::ascii_lower(name) == bus::ascii_lower(ai.name);
+                });
+                if (ai.removed || listed) continue;
+                if (const auto gone = bus_->remove_ai(ai.name); !gone.ok) {
+                    return Status{Code::os, 0, "A9 BusEngine::remove_ai failed: " + gone.message};
+                }
+            }
+        }
         // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
         std::set<std::string> added;
         for (const std::string& ai_name : roster_ais_) {
@@ -2711,6 +2725,8 @@ Status UnifiedServerEngine::open_components(
         });
     const std::string& s_root = cfg_.game_root();
     if (!s_root.empty()) {
+        scripts_edited_.clear();
+        script_fault_told_.reset();
         const auto rep = starlark_->load_game_tree(s_root);
         if (!rep.ok) {
             {
@@ -3180,6 +3196,21 @@ Status UnifiedServerEngine::open_components(
         open_git_grant(platform_wall_ptr, bcfg.directory, home);
     }
 #endif
+    {
+        LiveCalls::Config lcfg;
+        lcfg.open_turn = [this](const std::string& id) -> std::uint64_t {
+            const auto* snap = drivers_ != nullptr ? drivers_->session(id) : nullptr;
+            return snap != nullptr ? snap->open_turn : 0;
+        };
+        lcfg.message_waits = [this](const std::string& id) { return drivers_ != nullptr && drivers_->person_waits_behind_turn(id); };
+        lcfg.own = [this](const LiveCalls::Call& call) {
+            return drivers_ != nullptr && drivers_->turn_waits_on(call.session, call.turn);
+        };
+        live_calls_ = std::make_unique<LiveCalls>(*created_jobs, std::move(lcfg));
+        if (drivers_ != nullptr) {
+            drivers_->set_end_calls([this](const std::string& id) { return live_calls_ != nullptr && live_calls_->end(id); });
+        }
+    }
     // project_shell: the shell of the AIs whose harness has none in nexus (project_shell.h).
     {
         ProjectShell::Config scfg;
@@ -3197,13 +3228,12 @@ Status UnifiedServerEngine::open_components(
             s.id = id;
             s.conversation = snap->vendor_session_id;
             if (snap->config.harness == drivers::Harness::Antigravity) s.antigravity_home = snap->config.account_home;
-            s.message_waits = drivers_->person_waits_behind_turn(id);
             return s;
         };
         scfg.git = [this](const std::string& ai, bool admin, drivers::GitSettings& out) {
             return git_grant_ != nullptr ? git_grant_->settings(ai, admin, false, out) : Status{};
         };
-        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
+        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *live_calls_, std::move(scfg));
         bcfg.project_shell = project_shell_.get();
     }
 
@@ -3356,7 +3386,7 @@ Status UnifiedServerEngine::open_components(
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
-        return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why);
+        return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why, live_calls_.get());
     };
     // Row 1.12 part 4: nexus_ssh reads its fleet (the registry, this machine, known_hosts) off the loop first.
     {
@@ -3392,7 +3422,8 @@ Status UnifiedServerEngine::open_components(
                 active_async_conn_ = conn;
                 done(std::move(snap));
             };
-            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why);
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why,
+                                                live_calls_.get());
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
             return sent;
         };
@@ -3569,6 +3600,7 @@ Status UnifiedServerEngine::open_components(
             wreq.working_directory = helper_run_dir();
             wreq.server_helper = true;
         }
+        wreq.session_notes_dir = prep.session_notes_dir;
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);
@@ -3663,6 +3695,7 @@ Status UnifiedServerEngine::open_components(
         first.working_directory = wreq.working_directory;
         first.server_env = wreq.server_env;
         first.timeout_ms = 60'000;
+        first.more_follows = true;
         const auto then = std::make_shared<WalledRunRequest>(std::move(wreq));
         const Status opened = walled_runner_->submit(std::move(first), [this, run, then, shared_prep, answer](WalledRunResult r) {
             // An AI stopped, or a call given up, starts nothing more. Any other failure is the second run's to say.
@@ -4354,7 +4387,10 @@ void UnifiedServerEngine::close() {
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    if (drivers_) drivers_->set_end_calls({});
     project_shell_.reset();
+    if (live_calls_) live_calls_->settle();     // the jobs whose calls the close has just ended
+    live_calls_.reset();
     git_grant_.reset();
     walled_runner_.reset();
     {
@@ -4381,6 +4417,7 @@ void UnifiedServerEngine::close() {
     starlark_.reset();
     starlark_caps_.reset();
     if (drivers_) drivers_->set_turn_rider({});
+    if (drivers_) drivers_->set_script_edited({});
     friend_turns_.reset();
     friend_facts_.reset();
     friends_seeded_ = false;
@@ -4446,6 +4483,8 @@ void UnifiedServerEngine::close() {
     }
     active_reserves_.clear();
     recover_prompts_ = true;
+    doubt_said_at_.clear();
+    place_before_.reset();
     published_activity_.clear();
     published_stamp_.clear();
     transcript_log_.clear();
@@ -4522,6 +4561,13 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+// Whether a typed line gives the AI something: a prompt, or a goal set.
+static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
+    if (!route) return false;
+    if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
+    return sets_goal(host, route->args[0]);
+}
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
     const auto route = route_slash_command(host, text);
@@ -4923,16 +4969,28 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    const auto after_doubt = [this](const sync::PromptOutboxRecord& sent) {
+        const auto said = doubt_said_at_.find(sent.session_id);
+        return sent.enqueue_seq > (said != doubt_said_at_.end() ? said->second : place_before_.value_or(0));
+    };
     bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
         status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
+        doubt_said_at_[row.session_id] = sync::last_outbox_place(*store_);
     } else if (!result->ok) {
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
+    } else if (status.uncertain_dispatch && row.action.empty() && after_doubt(row) &&
+               gives_the_ai(starlark_.get(), route_slash_command(starlark_.get(), row.prompt))) {
+        // The person sent it with the doubt before them. One that waited here already did not have their eye on it.
+        status.uncertain_dispatch = false;
+        status.uncertain_request_id.clear();
+        status.error_code.clear();
+        status.error_message.clear();
     } else if (status.error_code == "dispatch_failed") {
         // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
@@ -4994,6 +5052,7 @@ static bool has_answer(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
+    if (!place_before_) place_before_ = sync::last_outbox_place(*store_);
     if (recover_prompts_) {
         // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
         if (!import_held_) {
@@ -5031,7 +5090,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -5137,9 +5196,7 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
         const bool stops = route && (route->op == "stop" || route->op == "restart");
         return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
-    const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
-                                                            !route->args[0].empty() && route->args[0] != "clear"));
-    if (starts && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    if (gives_the_ai(starlark_.get(), route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
     return sync::PromptFate::Taken;
 }
 
@@ -5204,7 +5261,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.transcript_entries.reserve(snap.transcript.size());
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     // A sealed driver chunk has no continuation bit. Reconstruct it from
-    // the prior command notice, just as the streaming cursor does.
+    // the prior command notice, just as the streaming cursor does. One that v1 stored says it.
     std::uint64_t notice_turn = 0;
     for (const auto& item : snap.transcript) {
         sync::SyncedTranscriptEntry entry;
@@ -5220,7 +5277,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
             entry.kind = sync::SyncedTranscriptKind::Ai;
-            entry.continues = item.continues || (notice_turn != 0 && item.turn == notice_turn);
+            entry.continues = item.continues || (!item.block_known && notice_turn != 0 && item.turn == notice_turn);
             notice_turn = 0;
             break;
         case Kind::Notice:
@@ -5293,7 +5350,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         input.queued_person_prompts.push_back(row->prompt);
         input.prompts_applied = row->enqueue_seq;
     }
-    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
+    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives what was submitted before it was said.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
@@ -6178,6 +6235,26 @@ std::string attach_starlark_error(std::string reply, const std::string& err) {
 
 namespace {
 
+// Whether a call on the server's own interface asks the game's scripts for something, or how they are: its answer says that
+// an edit of them was refused. No driver's reply does (handle_driver_rpc): an AI is told of its own edit (script_fault.cpp).
+bool asks_the_scripts(std::string_view request_json) {
+    if (request_json.find("starlark.") == std::string_view::npos && request_json.find("nexus_game_call") == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, op, method, name;
+    if (!broker::parse_json(request_json, request, why, false, 1u << 26)) return false;
+    if (request.get_string("op", op)) return op == "starlark.call" || op == "starlark.reload" || op == "starlark.status";
+    const broker::JsonValue* params = request.find("params");
+    return request.get_string("method", method) && method == "tools/call" && params != nullptr &&
+           params->get_string("name", name) && name == "nexus_game_call";
+}
+
+bool calls_a_tool(std::string_view request_json) {
+    if (request_json.find("tools/call") == std::string_view::npos) return false;
+    broker::JsonValue request;
+    std::string why, method;
+    return broker::parse_json(request_json, request, why, false, 1u << 26) && request.get_string("method", method) && method == "tools/call";
+}
+
 // Whether an AI asks for its own shell: what comes back is its files and diffs, which it edits by what it reads, so only what
 // the vault names is taken out of it (broker/mcp_server.cpp make_tool_response).
 bool asks_for_its_shell(std::string_view request_json) {
@@ -6201,7 +6278,6 @@ std::string UnifiedServerEngine::handle_driver_rpc(std::string_view credential, 
     std::string reply = handle_rpc_inner(id->ai_name, request_json, default_async_conn_, {},
                                          id->session_id, id->is_child);
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
-    reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
     }
@@ -6228,10 +6304,12 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
     const auto scrubbed = [this, own = asks_for_its_shell(request_json)](const std::string& text) {
         return own ? shared_redactor_->scrub_known(text) : shared_redactor_->scrub(text);
     };
+    const bool tells_author = !id->is_child && calls_a_tool(request_json);
     broker::McpServer::Reply wrapped;
     if (on_reply) {
-        wrapped = [this, scrubbed, user_reply = std::move(on_reply)](std::string late) mutable {
+        wrapped = [this, scrubbed, tells_author, ai = id->ai_name, user_reply = std::move(on_reply)](std::string late) mutable {
             if (!open_ || !fail_stop().ok()) return;
+            if (tells_author) tell_script_author(late, ai);
             if (shared_redactor_ && !late.empty()) {
                 late = scrubbed(late);
             }
@@ -6242,7 +6320,7 @@ std::string UnifiedServerEngine::handle_driver_rpc_async(
                                          id->session_id, id->is_child, mcp_only);
     if (const Status stop = fail_stop(); !stop.ok()) return stopped_reply(stop);
     if (!reply.empty()) {
-        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (tells_author) tell_script_author(reply, id->ai_name);
         if (shared_redactor_) {
             reply = scrubbed(reply);
         }
@@ -6548,7 +6626,9 @@ void UnifiedServerEngine::on_async_connection_closed(std::uint64_t connection_id
     if (broker_) {
         const auto jobs = shared_async_jobs();
         const std::uint64_t generation = jobs ? jobs->active_generation(connection_id) : 0;
-        broker_->forget_connection(std::to_string(connection_id) + "." + std::to_string(generation));
+        const std::string connection = std::to_string(connection_id) + "." + std::to_string(generation);
+        broker_->forget_connection(connection);
+        if (live_calls_) live_calls_->closed(connection);
     }
     if (const auto jobs = shared_async_jobs()) jobs->on_connection_closed(connection_id);
     std::lock_guard<std::mutex> lock(async_conn_child_mu_);
@@ -6586,6 +6666,7 @@ void UnifiedServerEngine::drop_declarations(const std::string& ai) {
         }
     }
     if (job_sweeps_) job_sweeps_->forget(ai);
+    if (live_calls_) live_calls_->forget(ai);
 }
 
 broker::CallerContext UnifiedServerEngine::seat_caller(const std::string& ai) const {
@@ -6667,6 +6748,7 @@ void UnifiedServerEngine::pause_job_sweeps() {
 }
 
 void UnifiedServerEngine::stop_ai_async_jobs(std::string_view ai_name) {
+    if (live_calls_) live_calls_->forget(std::string(ai_name));
     if (const auto jobs = shared_async_jobs()) jobs->on_ai_stopped(ai_name);
 }
 
@@ -6683,7 +6765,7 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
-    if (project_shell_) project_shell_->look_for_waiting_messages();
+    if (live_calls_) live_calls_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();
@@ -7349,8 +7431,16 @@ starlark::ReloadResult UnifiedServerEngine::reload_starlark_if_changed(bool* out
                 starlark_tests_ = rep.test_count;
             }
         } else if (!rep.error.empty()) {
+            if (starlark_last_error_ != rep.error) {
+                std::fprintf(stderr, "nexus server: an edit of the scripts was refused, the last good version stays: %s\n",
+                             rep.error.c_str());
+            }
             starlark_last_error_ = rep.error;
         }
+    }
+    if (rep.ok) {   // what was edited so far is in it, or put back
+        scripts_edited_.clear();
+        script_fault_told_.reset();
     }
     if (out_changed) *out_changed = changed;
     return rep;
@@ -7378,7 +7468,7 @@ std::string UnifiedServerEngine::handle_rpc(const std::string& caller_ai, std::s
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     std::string reply = handle_rpc_inner(caller_ai, request_json, default_async_conn_, {});
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
-    reply = attach_starlark_error(std::move(reply), starlark_last_error());
+    if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
     if (shared_redactor_ && !reply.empty()) {
         return shared_redactor_->scrub(reply);
     }
@@ -7405,7 +7495,7 @@ std::string UnifiedServerEngine::handle_rpc_async(
     std::string reply = handle_rpc_inner(caller_ai, request_json, resolved, std::move(wrapped));
     if (const Status stop = fail_stop(); !stop.ok()) return fail_stop_reply(stop.what.c_str());
     if (!reply.empty()) {
-        reply = attach_starlark_error(std::move(reply), starlark_last_error());
+        if (asks_the_scripts(request_json)) reply = attach_starlark_error(std::move(reply), starlark_last_error());
         if (shared_redactor_) {
             reply = shared_redactor_->scrub(reply);
         }
@@ -7560,7 +7650,18 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         // that came before the drop has no note: its answer reaches nobody.
         const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
                                                                                  : nullptr;
-        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The note below is said beside what is left of a long answer, never lost with the rest.
+        const auto answered = [&](broker::McpServer::Reply reply) {
+            if (!mcp_only || !reply || rpc_tool.rfind("nexus_", 0) != 0) {
+                return broker_->handle_json(caller, request_json, std::move(reply));
+            }
+            std::string said = broker_->handle_json(caller, request_json, [this, conn, caller, rpc_tool, reply](std::string late) {
+                if (!hold_long_answer(conn, caller, rpc_tool, late, reply)) reply(std::move(late));
+            });
+            if (hold_long_answer(conn, caller, rpc_tool, said, reply)) said.clear();
+            return said;
+        };
+        if (!note) return answered(std::move(on_reply));
         const auto told = [note](std::string said) {
             if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
             return said;
@@ -7568,7 +7669,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (on_reply) {
             on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
         }
-        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
+        return told(answered(std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)
@@ -8544,21 +8645,14 @@ Status UnifiedWindowEngine::render_surface_rgba(
         } else {
             window::WidgetTree tree = arena_to_widget_tree(panel_rt_->last_good(), panel_rt_->reconciler());
             shell_.set_panel_tree(1, std::move(tree));
-            if (!reload_err.empty()) {
-                shell_.set_panel_starlark_error(
-                    1,
-                    surface_module,
-                    "script error: " + first_error_line(reload_err) + " - showing the last good version",
-                    reload_err);
-            } else if (!eval_out.ok) {
-                shell_.set_panel_starlark_error(
-                    1,
-                    surface_module,
-                    "script error: " + first_error_line(eval_out.error) + " - showing the last good version",
-                    eval_out.error);
-            } else {
-                shell_.clear_panel_starlark_error(1);
+            // The last good version is what shows, with nothing drawn that says so: the log does, once (v1.0.80
+            // docs/ui-configuration.md, "Changing the UI live"), here or in window_host.cpp.
+            shell_.clear_panel_starlark_error(1);
+            const std::string refused = !reload_err.empty() ? reload_err : eval_out.ok ? std::string() : eval_out.error;
+            if (!refused.empty() && refused != panel_refusal_said_ && !window_host_) {
+                std::fprintf(stderr, "nexus window: the last good window is shown: %s\n", refused.c_str());
             }
+            panel_refusal_said_ = refused;
         }
     } else if (follow_active_tab && panel_rt_) {
         shell_.set_panel_tree(1, window::WidgetTree{});
@@ -11096,8 +11190,8 @@ Status run_ssp_client(
         if (c3_srv.starlark_last_error().empty()) {
             return Status{Code::invalid, 0, "C3: expected starlark_last_error on broken startup script"};
         }
-        // RPC reply while startup is broken MUST carry starlark_error.
-        const std::string r_broken_start = c3_srv.handle_rpc("c3-caller", "{\"op\":\"bus.status\"}");
+        // The scripts' own status while startup is broken MUST carry starlark_error.
+        const std::string r_broken_start = c3_srv.handle_rpc("c3-caller", "{\"op\":\"starlark.status\"}");
         if (r_broken_start.find("\"starlark_error\":") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: RPC reply missing starlark_error on broken startup: " + r_broken_start};
         }
@@ -11153,8 +11247,8 @@ Status run_ssp_client(
         if (r2.find("pong-v2-live") == std::string::npos) {
             return Status{Code::invalid, 0, "C3: live edit not picked up: " + r2};
         }
-        // Break script live -> last-good pong-v2-live keeps serving, RPC carries starlark_error,
-        // AND window shows "script error: ... - showing the last good version" banner!
+        // Break script live -> last-good pong-v2-live keeps serving, the call that asked the scripts carries
+        // starlark_error, and the window shows its last good version with nothing said in it.
         {
             std::ofstream f(c3_root / "scripts" / "policy" / "credentials.star", std::ios::binary);
             f << "def classify_domain(: broken\n";
@@ -11169,12 +11263,8 @@ Status run_ssp_client(
         (void)c3_win.render_surface_rgba("scripts/views/c3_panel.star", "surface", "{}", 3, 320, 200, c3_rgba);
         {
             const auto& diags = c3_win.shell().diagnostics();
-            if (diags.empty() || !diags[0].active ||
-                diags[0].summary.find("script error:") == std::string::npos ||
-                diags[0].summary.find("showing the last good version") == std::string::npos) {
-                return Status{Code::invalid, 0,
-                              "C3: last-good window banner missing on broken live edit: " +
-                                  (diags.empty() ? std::string("<none>") : diags[0].summary)};
+            if (!diags.empty() && diags[0].active) {
+                return Status{Code::invalid, 0, "C3: a broken live edit is drawn in the window: " + diags[0].summary};
             }
         }
         c3_srv.close();
