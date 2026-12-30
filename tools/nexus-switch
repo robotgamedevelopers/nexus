@@ -2315,7 +2315,7 @@ def rehearse(a):
                 f.write(wall(work, bin_dir, live))
             cmd = ["/usr/bin/sandbox-exec", "-f", work + "/wall.sb", *inner, "--port", str(listener.getsockname()[1]), "--outside", outside, "--person", h, *(["--notices"] if a.notices else []), "--serve", str(a.serve), *(["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])]
         elif a.no_wall:
-            cmd = inner + ["--serve", str(a.serve)] + (["--notices"] if a.notices else [])
+            cmd = inner + ["--serve", str(a.serve)] + (["--notices"] if a.notices else []) + (["--work-root", os.path.abspath(a.work_root)] if a.work_root else [])
             say("NO WALL (--no-wall): for made-up data only")
         else:
             raise Stop("no wall on this system: --no-wall, for made-up data only")
