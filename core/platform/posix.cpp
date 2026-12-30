@@ -575,7 +575,7 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     return Status{};
 }
 
-Status Lock::release() {
+Status Lock::try_release() {
     if (!file_.valid()) return Status{};
     int fd = static_cast<int>(file_.get());
     // Empty the holder's id while still holding: once unlocked, the next holder writes its own.
@@ -1317,7 +1317,7 @@ void Listener::close() {
         handle_.reset();
         ::unlink(name_.c_str());  // under the lock still: released after
     }
-    (void)lock_.release();
+    lock_.release();
     name_.clear();
 }
 

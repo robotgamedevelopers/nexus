@@ -835,7 +835,7 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     return Status{};
 }
 
-Status Lock::release() {
+Status Lock::try_release() {
     if (!file_.valid()) return Status{};
     HANDLE h = as_handle(file_.get());
     LARGE_INTEGER zero = {};
@@ -1354,7 +1354,7 @@ void Listener::close() {
     }
     handle_.reset();
     spare_.reset();
-    (void)lock_.release();
+    lock_.release();
     name_.clear();
 }
 
