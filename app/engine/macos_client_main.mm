@@ -261,9 +261,8 @@ cp::Status claim_state(const std::string& state_dir, Claim how, StateClaim& clai
         }
         if (status.code != cp::Code::busy || asked_to_end) return status;
         if (how == Claim::behind) {
-            std::signal(SIGTERM, SIG_DFL);  // it has nothing to end in order
-            const auto end = ae::holder_ended(name);
-            std::signal(SIGTERM, ask_to_end);
+            const auto end = ae::holder_ended(name, asked_to_end);
+            if (asked_to_end) return status;
             if (end == ae::Ended::crashed) continue;
             if (end == ae::Ended::unknown)
                 std::fprintf(stderr, "Nexus.app: whether the nexus on %s was quit or crashed is not known (%s): it is not opened "

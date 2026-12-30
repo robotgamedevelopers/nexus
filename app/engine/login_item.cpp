@@ -54,13 +54,23 @@ HandOver hand_over(const std::function<Asked()>& ask) {
                          "log out and in again, and open nexus"};
 }
 
-Ended holder_ended(const std::string& socket) {
+Ended holder_ended(const std::string& socket, const volatile std::sig_atomic_t& asked) {
 #if defined(_WIN32)
     (void)socket;
+    (void)asked;
     return Ended::unknown;
 #else
     const int fd = ::open((socket + ".lock").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return Ended::unknown;
+    // From here on the signal ends the process, whether the wait has begun or not; until here it set `asked`.
+    struct sigaction end{}, before{};
+    end.sa_handler = [](int) { ::_exit(0); };
+    sigemptyset(&end.sa_mask);     // a macro on the Mac
+    if (::sigaction(SIGTERM, &end, &before) != 0 || asked != 0) {
+        (void)::sigaction(SIGTERM, &before, nullptr);
+        ::close(fd);
+        return Ended::unknown;
+    }
     int taken = 0;
     while ((taken = ::flock(fd, LOCK_EX)) != 0 && errno == EINTR) {}
     char number = 0;
@@ -73,6 +83,7 @@ Ended holder_ended(const std::string& socket) {
         looked = listens || errno == ENOENT;
     }
     ::close(fd);
+    (void)::sigaction(SIGTERM, &before, nullptr);
     if (got < 0 || !looked || (got > 0) != listens) return Ended::unknown;
     return listens ? Ended::crashed : Ended::in_order;
 #endif

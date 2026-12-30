@@ -176,6 +176,12 @@ def main():
                 check(started[-1].poll() is None and len(servers(both)) == 1, "the login item beside one opened by hand holds still")
                 return started[-2:]
             first, job = behind()
+            job.send_signal(signal.SIGTERM)
+            check(job.wait(60) == 0 and first.poll() is None, f"the login item is asked to end as it holds still: it ends with 0 ({job.returncode})")
+            started.append(subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(both)], env=item,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+            job = started[-1]
+            time.sleep(3)
             first.send_signal(signal.SIGTERM)
             check(first.wait(60) == 0 and job.wait(60) == 0 and not servers(both), "that one is quit: the login item ends too, and nothing runs")
             first, job = behind()

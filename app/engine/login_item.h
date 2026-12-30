@@ -5,6 +5,7 @@
 // launchd sees the end only of what it started. Opened by a person, nexus has launchd start it, and ends (macos_client_main.mm).
 #pragma once
 
+#include <csignal>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -50,7 +51,11 @@ HandOver hand_over(const std::function<Asked()>& ask);
 // (core/platform/posix.cpp Listener::close), and one that crashed does neither. So launchd's comes up after the crash of one it did
 // not start. Where the two do not agree, or cannot be looked at, it is not known: a nexus that was quit has to stay so, and
 // launchd's does not come up.
+//
+// It has nothing to end in order: SIGTERM ends the process with 0 while it holds still, for launchd opens it again after an end by
+// a signal. `asked`: what the caller's own handler of SIGTERM sets; one that came before is not waited past (unknown). That
+// handler is there again when this returns.
 enum class Ended { in_order, crashed, unknown };
-Ended holder_ended(const std::string& socket);
+Ended holder_ended(const std::string& socket, const volatile std::sig_atomic_t& asked);
 
 }  // namespace nexus::app::engine
