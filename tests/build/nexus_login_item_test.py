@@ -3,7 +3,6 @@
 usage: nexus_login_item_test.py <source root> <scratch directory> [case]...     (without a name: all but by_others)
 The script's own steps over a made-up launchd, which goes by the login item as it was loaded. No process and no launchctl.
 """
-import concurrent.futures
 import contextlib
 import errno
 import fcntl
@@ -671,24 +670,29 @@ def by_others():
         raise AssertionError("no end")
 
     parts = [(v1s, to, part, again) for v1s in (V1S, None) for to in (new, None) for part in ("first go", "second go", "back") for again in (False, True)]
-    with concurrent.futures.ThreadPoolExecutor(max(2, min(8, os.cpu_count() or 2))) as pool:
-
-        def alone(of):      # each in a process of its own: they put their own hands in this one's `os`
-            r, w = os.pipe()
-            pid = os.fork()
-            if pid == 0:
-                try:
-                    os.write(w, str(every(*of)).encode())
-                    os._exit(0)
-                except BaseException as e:
-                    os.write(w, repr(e).encode()[:3000])
-                    os._exit(1)
-            os.close(w)
-            with os.fdopen(r) as f:
-                text = f.read()
-            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0, text
-            return int(text)
-        runs = sum(pool.map(alone, parts))
+    # Each in a process of its own, for they put their own hands in this one's `os`.
+    begun = []
+    for of in parts:
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.write(w, str(every(*of)).encode())
+                os._exit(0)
+            except BaseException as e:
+                os.write(w, repr(e).encode()[:3000])
+                os._exit(1)
+        os.close(w)
+        begun.append((pid, r))
+    runs, wrong = 0, []
+    for pid, r in begun:
+        with os.fdopen(r) as f:
+            text = f.read()
+        if os.waitpid(pid, 0)[1]:
+            wrong.append(text)
+        else:
+            runs += int(text)
+    assert not wrong, "\n".join(wrong)
     assert runs > 1000, runs
     print(f"ok   {runs} times somebody else's change, a cut, and the way back: v1's login item is as somebody left it")
 
