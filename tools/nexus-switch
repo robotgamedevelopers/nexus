@@ -4,7 +4,7 @@
   nexus-switch look      [--accept NAME]...            what `go` would stop at, and whether macOS lets it: v1 goes on, nothing changes
   nexus-switch go        [--accept NAME]...            the whole switch; v2 then runs with every AI held
   nexus-switch lift      [--accept v1-changed]         the person's word: the AIs may start
-  nexus-switch back      [--restore]                   the whole way back
+  nexus-switch back      [--restore] [--accept no-login-item]      the whole way back
   nexus-switch memories                                after `back`: what the AIs wrote in their memories in v2, into v1's
   nexus-switch status
         each also with --work DIR; go with --v1 DIR --home DIR --client DIR --to DIR --bin DIR --app APP --installed APP
@@ -1044,7 +1044,7 @@ class Run:
             return
         at, kept, now = self.item(), self.path("login-item.plist"), self.s["login_item"]
         had = now["v1"]
-        whole = bool(had) and there(kept)
+        whole = bool(had) and not self.item_damaged(kept)
 
         def still(e):
             return e if e.errno in FULL else Stop(
@@ -1054,9 +1054,11 @@ class Run:
             gone(at + ".new")
             if whole:
                 shutil.copy2(kept, at + ".new", follow_symlinks=False)
-            else:
-                if had:
-                    say("  v1's login item is not in %s any more, and v2's is removed: open nexus by hand after a login" % self.work)
+                whole = not self.item_damaged(at + ".new")  # what takes the place, not what it was copied from
+                if not whole:
+                    gone(at + ".new")
+            if had and not whole:
+                say("  no-login-item: v1's is damaged, and v2's goes: v1 does not open at login until its login item is set   [accepted]")
         except OSError as e:
             raise still(e)
         if whole or there(at):
@@ -1069,6 +1071,17 @@ class Run:
             now["phase"] = "saved"
         self.item_done()
         gone(at + ".new")
+
+    def item_damaged(self, copy):
+        """Whether this copy of v1's login item is not what was saved. The way back goes on without one only when that is accepted."""
+        now = self.as_it_is(copy)
+        if now == self.s["login_item"]["v1"]:
+            return False
+        if "no-login-item" not in self.accept:
+            raise Stop("v1's login item, saved as %s, is %s, and is not put in its place. `back --accept no-login-item` goes back without one: "
+                       "v1 then does not open at login, and SWITCH-STEPS.md, G, says how to set it" % (
+                           self.path("login-item.plist"), "damaged: it is not as it was saved" if now else "not there any more"))
+        return True
 
     def item_done(self):
         was = {k: self.s.pop(k) for k in ("login_item", "job") if k in self.s}
@@ -1671,7 +1684,9 @@ class Run:
         if self.s.get("job"):
             try:
                 self.launchd_answers()
-            except Stop as e:
+                if self.settle() == "replaced" and self.s["login_item"]["v1"]:
+                    self.item_damaged(self.path("login-item.plist"))
+            except (OSError, Stop) as e:
                 raise fault(str(e))
         kept = self.app_there()
         if not kept:

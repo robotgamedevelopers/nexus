@@ -300,12 +300,55 @@ def item_stays():
                 setattr(os, name, real)
             assert run.settle() == "replaced" and (v1s is None or (Path(run.work) / "login-item.plist").read_bytes() == v1s)
             second_back(run, launchd, item, v1s)
-    with switch() as (run, launchd, item):      # v1's is gone from WORK: v2's goes all the same, and that is said
-        said(lambda: run.start(None))
-        (Path(run.work) / "login-item.plist").unlink()
-        text = said(lambda: run.v2_away(None))
-        assert "v1's login item is not in" in text and not item.exists(), text
     print("ok   v1's login item cannot be put back: back stops, and finishes the second time")
+
+
+def copy_damaged():
+    """What was saved of v1's login item is cut short, empty, another or gone: it is not put in place, and that is no BACK. A whole one
+    put there again, or the word that it goes without, and `back` finishes."""
+    for bytes_ in (b"<plist>", b"", V1S + b" ", None):
+        for mended in (True, False):
+            for late in (False, True):      # damaged before `back` begins, or once it has looked and ended v2
+                with switch() as (run, launchd, item):
+                    said(lambda: run.start(None))
+                    kept = Path(run.work) / "login-item.plist"
+
+                    def damage():
+                        kept.unlink()
+                        if bytes_ is not None:
+                            kept.write_bytes(bytes_)
+                    if late:
+                        end = run.end_v2
+                        run.end_v2 = lambda: (end(), damage() if kept.exists() and kept.read_bytes() == V1S and launchd.v1 == 0 else None)
+                    else:
+                        damage()
+                    stopped(run.back, "not there any more" if bytes_ is None else "damaged", "`back --accept no-login-item`")
+                    assert launchd.v1 == 0 and run.settle() == "replaced" and run.s["done"] and item.read_bytes() == run.v2s()
+                    assert late or launchd.app == "launchd", "v2 was ended for it"
+                    run.s = json.loads(Path(run.at).read_text())
+                    run.end_v2 = lambda: launchd.ends(0)
+                    if mended:
+                        kept.write_bytes(V1S)
+                        second_back(run, launchd, item)
+                    else:
+                        run.accept = {"no-login-item"}
+                        text = said(run.back)
+                        assert "BACK on v1" in text and "no-login-item: " in text and "[accepted]" in text, text
+                        assert launchd.v1 == 1 and launchd.job is None and not item.exists() and not {"login_item", "job"} & set(run.s)
+    with switch() as (run, launchd, item):      # it goes bad as it is copied into its place
+        said(lambda: run.start(None))
+        real = tool["shutil"].copy2
+        tool["shutil"].copy2 = lambda a, b, **k: Path(b).write_bytes(b"<plist>")
+        try:
+            stopped(run.back, "damaged", "`back --accept no-login-item`")
+        finally:
+            tool["shutil"].copy2 = real
+        second_back(run, launchd, item)
+    with switch() as (run, launchd, item):      # accepted, and it is whole: it comes back
+        said(lambda: run.start(None))
+        run.accept = {"no-login-item"}
+        second_back(run, launchd, item)
+    print("ok   v1's saved login item is damaged, empty or gone: back stops, and goes on with a whole one or without by name")
 
 
 def hangs():
@@ -884,7 +927,7 @@ def turned_off():
     print("ok   look: a login item that is turned off, and a launchd that does not answer, are named")
 
 
-for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, hangs,
+for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, copy_damaged, hangs,
              everywhere, tried_first, changed_meanwhile, by_others, every_look, notes_unseen, stale_number, refused, turned_off):
     if case.__name__ in sys.argv[3:] or not sys.argv[3:] and case is not by_others:     # thousands of runs: by name
         case()
