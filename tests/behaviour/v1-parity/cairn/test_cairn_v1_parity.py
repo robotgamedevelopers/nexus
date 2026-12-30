@@ -100,9 +100,33 @@ def masked(text, rules):
     return text
 
 
+# nexus_cairn is not v1's helper: the stub and the unknown entry key are the failures (row 1.5).
+# Every driven scenario/call is a case of its own; the ones failing today are pinned below.
+EXPECTED_FAIL = frozenset({
+    "session-notes/index-empty", "session-notes/search-empty-store", "session-notes/open",
+    "session-notes/index-after-open", "session-notes/append-new", "session-notes/append-same-again",
+    "session-notes/append-other-text", "session-notes/receipt-exact", "session-notes/receipt-unknown",
+    "session-notes/append-second", "session-notes/append-whitespace-unicode",
+    "session-notes/receipt-whitespace-unicode", "session-notes/index-all", "session-notes/index-limit-2",
+    "session-notes/search-hit", "session-notes/search-limit-1", "session-notes/search-miss",
+    "session-notes/import-session-store", "session-notes/append-max-text", "session-notes/append-no-entry",
+    "session-notes/append-dotdot-entry", "session-notes/append-space-entry", "session-notes/append-slash-entry",
+    "session-notes/append-trailing-dot-entry", "session-notes/append-device-entry",
+    "session-notes/append-long-entry", "session-notes/append-128-entry", "session-notes/receipt-no-entry",
+    "session-notes/search-blank-query", "session-notes/index-final",
+    "inspection/version", "inspection/stats-files", "inspection/document-search-files",
+    "inspection/document-search-no-query", "inspection/check-files", "inspection/verify-files",
+    "inspection/verify-broken-link", "inspection/verify-broken-link-info", "inspection/self-talk",
+    "inspection/stats-dotdot-name", "inspection/stats-absolute-name", "inspection/stats-not-markdown",
+    "inspection/stats-257-files", "inspection/append-then-stats-store", "inspection/stats-own-notes",
+    "inspection/document-search-own-notes",
+})
+
+
 def parity_line(suite, passed, failed):
     # The lines tests/behaviour/v1-parity/common/v1_check.h prints, which inverse_step.py reads: V1-CARD, then PARITY.
-    print("V1-CARD %s checks=%d failed=%d cases=%d listed=0 list=no" % (suite, passed + failed, failed, passed + failed))
+    print("V1-CARD %s checks=%d failed=%d cases=%d listed=%d list=yes"
+          % (suite, passed + failed, failed, passed + failed, len(EXPECTED_FAIL)))
     line = "PARITY %s passed=%d failed=%d" % (suite, passed, failed)
     print(line)
     import os
@@ -130,6 +154,7 @@ def main():
     expected = json.load(open(os.path.join(FIXTURE, "expected.json"), encoding="utf-8"))
     want = {(s["name"], r["name"]): r for s in expected["scenarios"] for r in s["results"]}
     passed, failed, undriven = 0, [], 0
+    order, results = [], {}
     for sc in cases["scenarios"]:
         if sc["mode"] == "own":
             undriven += len(sc["calls"])
@@ -148,8 +173,12 @@ def main():
                 tools = {t["name"]: t for t in listed.get("result", {}).get("tools", [])}
                 if "nexus_cairn" in tools:
                     passed += 1
+                    order.append(f"{sc['name']}/tools-list")
+                    results[f"{sc['name']}/tools-list"] = True
                 else:
                     failed.append(f"{sc['name']}/tools-list: tools/list has no nexus_cairn")
+                    order.append(f"{sc['name']}/tools-list")
+                    results[f"{sc['name']}/tools-list"] = False
                 for c in sc["calls"]:
                     exp = want[(sc["name"], c["name"])]
                     reply = b.rpc("tools/call", {"name": "nexus_cairn", "arguments": expand(c["args"])})
@@ -160,6 +189,8 @@ def main():
                     else:
                         ok = (not by_protocol and is_err == exp["isError"]
                               and masked(text, rules) == masked(exp["text"], rules))
+                    order.append(f"{sc['name']}/{c['name']}")
+                    results[f"{sc['name']}/{c['name']}"] = ok
                     if ok:
                         passed += 1
                     else:
@@ -173,9 +204,26 @@ def main():
                 b.close()
     for f in failed:
         print("FAIL " + f)
+    problems = 0
+    for name in order:
+        if results[name]:
+            print("CASE v1_parity_cairn %s pass" % name)
+            if name in EXPECTED_FAIL:
+                print("V1-LIST-PASSES v1_parity_cairn %s" % name)
+                problems += 1
+        else:
+            print("CASE v1_parity_cairn %s fail failed=1 checks=1%s"
+                  % (name, " listed" if name in EXPECTED_FAIL else ""))
+            if name not in EXPECTED_FAIL:
+                print("V1-UNLISTED v1_parity_cairn %s" % name)
+                problems += 1
+    for name in EXPECTED_FAIL:
+        if name not in results:
+            print("V1-LIST-UNMATCHED v1_parity_cairn %s" % name)
+            problems += 1
     print(f"nexus_cairn v1 parity: {passed} passed, {len(failed)} failed, {undriven} not driven")
     parity_line("v1_parity_cairn", passed, len(failed))
-    if failed or (a.require_own and undriven):
+    if failed or problems or (a.require_own and undriven):
         return 1
     return 0
 
