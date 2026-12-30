@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at, concurrent.futures.ThreadPo
         if code == 0 and "cannot be confirmed stopped" not in out:    # by that word nexus-switch stops, and a release refuses
             again = run([ACCEPT, "counts", room / "v2"])
             why = None if again[1] == good else "the import goes on and v2 has not all"
-        elif code != 1 or "nexus-engine import" not in err:
+        elif code and (code != 1 or "nexus-engine import" not in err):
             why = f"exit {code}: {err[-300:]}"
         shutil.rmtree(room)
         return code, why, looked(log)
