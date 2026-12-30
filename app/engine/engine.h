@@ -1137,8 +1137,9 @@ public:
     // A new session of the AI in front, like the one in view, shown once it is there and opened with the game's prompt
     // (Command-N; /new with `name`) (session_life.cpp).
     [[nodiscard]] sync::Status new_session(const std::string& name = {});
-    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close).
-    [[nodiscard]] sync::Status close_shown_session();
+    // The session in view closed at once, nothing asked; its AI's last one is cleared (/close), or, `confirmed`, closed too
+    // for a fresh one, with no cue (/close confirm, v1.0.80 src/frame_host.cpp closeSession).
+    [[nodiscard]] sync::Status close_shown_session(bool confirmed = false);
     // An archived session of an AI's, open again and shown in the tab in front (session_life.cpp).
     [[nodiscard]] sync::Status load_session(std::uint64_t session_id);
     // One of the person's acts on a session, by its command's name (app/sync/session_action.h).

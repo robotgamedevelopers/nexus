@@ -100,11 +100,9 @@ bool new_session(const WindowActionContext& c, const jl::JsonValue& action, std:
 
 bool close_session(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
     if (!on_a_session(c, why)) return false;
-    // /close confirm closes the AI's last session too, for a fresh one (v1.0.80 src/frame_host.cpp closeSession).
     const auto& object = *action.as_object();
-    if (const auto confirmed = object.find("confirmed"); confirmed != object.end() && confirmed->second == jl::JsonValue(true))
-        return asked(c, sync::kCmdSessionClose, c.engine->send_session_action(sync::kCmdSessionClose, c.engine->shown_session()));
-    return asked(c, sync::kCmdSessionClose, c.engine->close_shown_session());
+    const auto confirmed = object.find("confirmed");
+    return asked(c, sync::kCmdSessionClose, c.engine->close_shown_session(confirmed != object.end() && confirmed->second == jl::JsonValue(true)));
 }
 
 bool set_account(const WindowActionContext& c, const jl::JsonValue& action, std::string& why) {
