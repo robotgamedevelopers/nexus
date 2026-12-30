@@ -10,6 +10,7 @@
 #include "sync.h"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -327,6 +328,13 @@ public:
 private:
     store::Status flush_session_unlocked(store::Transaction& tx, const SessionActivityInputs& in);
     Status flush_all_cursors_unlocked();
+    // Memory changes only with a commit, so memory and the store never disagree: what was there before the change is
+    // put back when its transaction fails.
+    struct Before {
+        std::map<std::uint64_t, SessionActivityInputs> sessions;
+        PendingWaitLedger ledger;
+    };
+    Status commit_unlocked(Before before, const std::function<store::Status(store::Transaction&)>& write);
     store::Status flush_ai_cursors_unlocked(store::Transaction& tx, const std::string& ai);
     void upsert_wake_unlocked(const WakeRecord& w);
     void upsert_own_unlocked(const OwnershipRecord& o);

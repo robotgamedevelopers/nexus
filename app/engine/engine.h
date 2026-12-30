@@ -625,6 +625,8 @@ public:
     const SeatEndpointManager* seat_endpoints() const noexcept { return seat_endpoints_.get(); }
     std::size_t pump_seat_endpoints();
     [[nodiscard]] bool has_open_seat_endpoints() const noexcept;
+    // What ends the loop's wait from another thread (AsyncJobCoordinator::wake), a job running or not.
+    [[nodiscard]] core::platform::native_handle async_wakeup_handle();
     // The loop's idle wait: with seat endpoints open, one poll over them, `loop_connection` and the async wakeup
     // handle (SeatEndpointManager::wait_for_io); else the async wakeup alone. True when there is work to do.
     bool wait_for_seat_or_async_wakeup(int timeout_ms,

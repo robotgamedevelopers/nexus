@@ -734,7 +734,8 @@ Status ServerSync::send_snapshot(ClientSession& client) {
     std::vector<store::Record> records;
     std::map<std::uint64_t, std::uint64_t> history_first;
 
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    bool whole = false;
+    for (int attempt = 0; attempt < 4 && !whole; ++attempt) {
         snap_seq = store_.seq();
         std::set<std::string> kinds_to_scan;
         {
@@ -782,8 +783,10 @@ Status ServerSync::send_snapshot(ClientSession& client) {
                 continue;
             records.push_back(std::move(rec));
         }
-        break;
+        whole = true;
     }
+    // A window takes a snapshot for everything there is, so none is sent that is not: it keeps what it had and asks again.
+    if (!whole) return Status::make(Code::Failed, "the store changed while a snapshot was read");
 
     std::size_t chunk_cap = opts_.max_chunk_bytes > 0 ? opts_.max_chunk_bytes : kDefaultChunkBytes;
     std::vector<std::vector<store::Record>> chunks;
@@ -1836,7 +1839,9 @@ std::vector<ServerSync::ConnectedClient> ServerSync::connected_clients() const {
     for (const auto& [id, conn] : live_client_to_conn_) {
         if (id.empty() || conn == 0) continue;
         const auto it = clients_.find(id);
-        out.push_back({id, it == clients_.end() ? std::string() : it->second.app_version});
+        const std::uint64_t epoch = it == clients_.end() ? 0 : it->second.client_epoch;
+        out.push_back({opts_.public_name ? opts_.public_name(id, epoch) : id,
+                       it == clients_.end() ? std::string() : it->second.app_version});
     }
     return out;
 }
