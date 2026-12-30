@@ -12,6 +12,7 @@
 #include "sessions.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 namespace nexus::app::drivers {
@@ -134,7 +135,12 @@ Status DriverSessionManager::switch_model_after_limit(const std::string& session
     snap.last_turn_errored = false;
     snap.last_error_code.clear();
     snap.last_error_message.clear();
-    if (!notice.empty()) append_items_internal(rt, {account_switch_item(rt, notice, 0)});
+    if (!notice.empty()) {
+        // v1's mark (src/sync/hub.cpp switchModelAfterLimit): there is no email, and the window draws the switch by it.
+        constexpr std::string_view kSwitchedTo = "Switched to ";
+        const bool switched = notice.compare(0, kSwitchedTo.size(), kSwitchedTo) == 0;
+        append_items_internal(rt, {account_switch_item(rt, notice, switched ? kSwitchedTo.size() : 0)});
+    }
     if (Status ps = persist_session(snap); !ps.is_ok()) {
         snap.config.model = was;
         snap.limit = limit;

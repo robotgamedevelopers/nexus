@@ -242,6 +242,8 @@ void test_model() {
     CHECK(r.snap().config.model == "opus" && r.snap().open_turn != 0 && !r.snap().last_turn_errored);
     CHECK(r.sent(kUnfinished) == 1 && r.lines.back().find("fresh harness session") == std::string::npos);
     CHECK(r.shown() == "P:words-one|N:Switched to Opus. Out of Fable credits|");
+    // The mark the window draws v1's switch bubble by (entry_lines.cpp switch_line): after "Switched to ", with no email.
+    CHECK(r.snap().transcript.back().account_email_end == 12);
     r.limit(kResetS, "seven_day_fable");
     CHECK(!r.mgr->switch_model_after_limit("1", "sonnet", "again", ++r.now).is_ok());
     CHECK(r.mgr->leave_at_limit("1").is_ok() && r.mgr->session_activity("1", r.now) == SessionActivity::Down);
