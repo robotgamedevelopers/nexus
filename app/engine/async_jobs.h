@@ -103,6 +103,10 @@ struct AsyncJobSpec {
     // idle colour do not wait for it. The read is still delivered.
     bool passes_drain = false;
 
+    // Its reply only begins the next job of the same call (nexus_ssh's read of the fleet, then its command). Until that reply is
+    // given the call can still be ended: a cancel or a stop of its AI that comes when the work is done takes the reply's place.
+    bool more_follows = false;
+
     // Invoked once, synchronously, when the job ends by cancel, timeout, worker exception, connection close, AI stop,
     // or engine shutdown: for a running job while its external resource / process group may still be alive (PR A2
     // hooks Process::kill_group here); for a queued job, which never started, there is no group yet, so it must
@@ -170,7 +174,8 @@ public:
     bool complete(std::uint64_t job_id, std::string reply_payload);
 
     // Cancels a single running or queued job, invoking `on_cancel` and queueing `make_cancel_reply` if connection is
-    // open. A queued job leaves the queue and never starts.
+    // open. A queued job leaves the queue and never starts. One that is done, with more_follows, is cancelled as long as its
+    // reply is not given.
     bool cancel_job(std::uint64_t job_id);
 
     // Retires a running job silently without invoking `on_cancel` or queueing any completion reply
@@ -251,6 +256,7 @@ private:
         bool waiting = false;     // for one: in waiting_work_, not in its room's queue
         std::string room;  // rooms_
         bool reply_claimed = false;
+        bool more_follows = false;
         // Started from the queue and not yet stamped by check_deadlines: started_at_ms and the deadline count from
         // the stamp. `timeout_after_start_ms` is deadline_ms - started_at_ms as submitted (with_deadline: one given).
         bool start_unstamped = false;
@@ -292,6 +298,8 @@ private:
         std::string payload;
     };
 
+    // The reply that waits for `rec`, one with more_follows whose work is done; null: there is none, or it was ended.
+    [[nodiscard]] PendingCompletion* waiting_step_locked(const std::shared_ptr<JobRecord>& rec);
     static std::string canonical_ai(std::string_view ai_name);
     [[nodiscard]] bool is_connection_active_locked(AsyncConnectionTag conn) const;
     [[nodiscard]] std::size_t running_count_locked() const;

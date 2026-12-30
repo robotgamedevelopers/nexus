@@ -31,6 +31,7 @@
 #include "app/engine/job_sweeps.h"
 #include "app/engine/jobs_store.h"
 #include "app/engine/git_grant.h"
+#include "app/engine/live_calls.h"
 #include "app/engine/project_shell.h"
 #include "app/engine/roster_settings.h"
 #include "app/engine/window_comfort.h"
@@ -951,6 +952,7 @@ private:
                          std::string& why);
     void open_git_grant(const PlatformWallEnforcer* wall, const broker::BrokerDirectory& dir, const std::string& login_home);
     std::unique_ptr<GitGrant> git_grant_;  // its runs are walled_runner_'s too
+    std::unique_ptr<LiveCalls> live_calls_;        // what the person's message ends (live_calls.h)
     std::unique_ptr<ProjectShell> project_shell_;  // its runs are walled_runner_'s, so it goes first
     // Row 1.16 part 2b; after walled_runner_, so it goes first. Its runs' connections: one per session, bound to it.
     std::unique_ptr<CommittedDefinitionLoader> committed_loader_;

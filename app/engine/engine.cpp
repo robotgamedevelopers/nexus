@@ -3193,6 +3193,21 @@ Status UnifiedServerEngine::open_components(
         open_git_grant(platform_wall_ptr, bcfg.directory, home);
     }
 #endif
+    {
+        LiveCalls::Config lcfg;
+        lcfg.open_turn = [this](const std::string& id) -> std::uint64_t {
+            const auto* snap = drivers_ != nullptr ? drivers_->session(id) : nullptr;
+            return snap != nullptr ? snap->open_turn : 0;
+        };
+        lcfg.message_waits = [this](const std::string& id) { return drivers_ != nullptr && drivers_->person_waits_behind_turn(id); };
+        lcfg.own = [this](const LiveCalls::Call& call) {
+            return drivers_ != nullptr && drivers_->turn_waits_on(call.session, call.turn);
+        };
+        live_calls_ = std::make_unique<LiveCalls>(*created_jobs, std::move(lcfg));
+        if (drivers_ != nullptr) {
+            drivers_->set_end_calls([this](const std::string& id) { return live_calls_ != nullptr && live_calls_->end(id); });
+        }
+    }
     // project_shell: the shell of the AIs whose harness has none in nexus (project_shell.h).
     {
         ProjectShell::Config scfg;
@@ -3210,13 +3225,12 @@ Status UnifiedServerEngine::open_components(
             s.id = id;
             s.conversation = snap->vendor_session_id;
             if (snap->config.harness == drivers::Harness::Antigravity) s.antigravity_home = snap->config.account_home;
-            s.message_waits = drivers_->person_waits_behind_turn(id);
             return s;
         };
         scfg.git = [this](const std::string& ai, bool admin, drivers::GitSettings& out) {
             return git_grant_ != nullptr ? git_grant_->settings(ai, admin, false, out) : Status{};
         };
-        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *created_jobs, std::move(scfg));
+        project_shell_ = std::make_unique<ProjectShell>(*walled_runner_, *live_calls_, std::move(scfg));
         bcfg.project_shell = project_shell_.get();
     }
 
@@ -3369,7 +3383,7 @@ Status UnifiedServerEngine::open_components(
             if (!st.ok()) lwhy = st.message;
             return st.ok();
         };
-        return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why);
+        return submit_broker_run(*walled_runner_, active_async_conn_, caller, plan, lookup, std::move(done), why, live_calls_.get());
     };
     // Row 1.12 part 4: nexus_ssh reads its fleet (the registry, this machine, known_hosts) off the loop first.
     {
@@ -3405,7 +3419,8 @@ Status UnifiedServerEngine::open_components(
                 active_async_conn_ = conn;
                 done(std::move(snap));
             };
-            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why);
+            const bool sent = submit_fleet_read(*jobs, conn, caller, host, dir, env, read, std::move(on_its_connection), why,
+                                                live_calls_.get());
             for (std::string& kv : env) vault::wipe_memory(kv.data(), kv.size());
             return sent;
         };
@@ -4368,7 +4383,10 @@ void UnifiedServerEngine::close() {
     if (const auto jobs = shared_async_jobs()) jobs->shutdown();
     committed_loader_.reset();
     committed_conns_.clear();
+    if (drivers_) drivers_->set_end_calls({});
     project_shell_.reset();
+    if (live_calls_) live_calls_->settle();     // the jobs whose calls the close has just ended
+    live_calls_.reset();
     git_grant_.reset();
     walled_runner_.reset();
     {
@@ -6717,7 +6735,7 @@ std::size_t UnifiedServerEngine::check_async_deadlines() {
 
 std::size_t UnifiedServerEngine::drain_async_completions() {
     std::size_t count = 0;
-    if (project_shell_) project_shell_->look_for_waiting_messages();
+    if (live_calls_) live_calls_->look();
     if (walled_runner_) count += walled_runner_->drain_stream_chunks();
     const auto jobs = shared_async_jobs();
     if (jobs) count += jobs->drain_completions();

@@ -290,6 +290,11 @@ struct WalledRunRequest {
     // refused if non-empty on SeatWorkspace or AdminUnwalled.
     std::vector<std::string> pinned_helper_net_tcp;
 
+    // Whether the program may be running, or have run: set before its start can happen, taken back when it could not be
+    // started, and true from then on. A run ended before that is not started. For whoever has to know of it when no result
+    // comes. Any thread.
+    std::shared_ptr<std::atomic<bool>> may_have_run;
+
     // Asked on the worker just before the program starts; a non-empty answer is why it does not.
     std::function<std::string()> check_before_start;
 
