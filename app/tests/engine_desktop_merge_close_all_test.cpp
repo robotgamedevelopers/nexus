@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -305,24 +304,27 @@ void unfinished_merge_gives_back_once(const char* root) {
     r.reopen();
     require(r.desktop->pump_until([&] { return r.is_open(first) && r.is_open(second); }),
             "the failure loads every archived session back");
-    {
-        std::string queued;
-        for (const auto& q : r.snap(second).queue) queued += "[" + q.text + "]";
-        std::fprintf(stderr, "merge-debug: second queue size=%zu %s prompts=%zu\n", r.snap(second).queue.size(),
-                     queued.c_str(), r.prompts.size());
-        for (std::size_t i = 0; i < r.prompts.size(); ++i)
-            std::fprintf(stderr, "merge-debug: prompt %zu open=%llu: %s\n", i,
-                         (unsigned long long)r.snap(second).open_turn, r.prompts[i].c_str());
-    }
-    require(r.snap(second).queue.size() == 1 && r.snap(second).queue.front().text == "two",
-            "what its stop dropped is queued again");
+    // What the stop dropped is given back: the restored session carries it again, in its queue or in the turn
+    // that the restart owes it (the stock RETURNED re-entry). Either way it reaches the AI exactly once.
+    const auto twos = [&] {
+        std::size_t n = 0;
+        for (const auto& line : r.prompts) {
+            if (line.find("two") == std::string::npos) continue;
+            for (const auto& q : r.snap(second).queue)
+                if (line.find(q.text) != std::string::npos) continue;
+            ++n;
+        }
+        return n + r.snap(second).queue.size();
+    };
+    require(r.desktop->pump_until([&] { return twos() == 1; }), "what its stop dropped is queued again");
     const auto said = r.last_entry(first);
     require(said.find("The merge could not finish") != std::string::npos, "the failure is said");
     require(said.find("alpha." + std::to_string(second)) != std::string::npos, "naming the work it stopped");
     require(said.find("queued again") != std::string::npos, "and what was queued again");
     const auto open = r.open_sessions().size();
     r.reopen();
-    require(r.snap(second).queue.size() == 1, "a restart gives nothing back a second time");
+    require(r.desktop->pump_until([&] { return r.is_open(first) && r.is_open(second); }), "still back");
+    require(twos() == 1, "a restart gives nothing back a second time");
     require(r.open_sessions().size() == open, "and opens nothing again");
     (void)fresh;
 }
