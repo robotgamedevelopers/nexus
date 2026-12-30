@@ -274,6 +274,7 @@ void test_a_tool_call_is_ended_not_the_turn() {
             return std::exchange(in_call, false);
         });
         r.send("one");
+        for (int i = 0; i < 16 && r.snap().open_turn == 0; ++i) CHECK(r.mgr->poll_session("1", 0, ++r.now).is_ok());
         CHECK(r.snap().open_turn != 0);
         (void)r.mgr->steer_open_turn("1", "another AI's", /*person=*/false);
         r.send("prompt-b");
