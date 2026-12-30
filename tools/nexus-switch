@@ -68,11 +68,11 @@ APP_ID = "com.robotgamedevelopers.nexus"
 ITEM = APP_ID + "-client"
 # A notice of the import with one of these in it stops the switch, unless its name is given to --accept.
 # How a notice begins that names an item that came over with a part missing, or stayed in v1 (app/migration/importer.h). It stops
-# nothing, and is listed at the end. The counter's line that then differs, by the import's kind:
+# nothing, and is listed at the end. What of v1 stays there by such a notice, by the import's kind: that alone is not compared (as_said).
 CAME = "came over with something missing: "
-COUNTED = {"secrets": "secrets", "memory": "memories", "window": "window|quiet", "cairns": "files cairn",
-           "credential_names": "files nexus-config/credentials.json", "fleet_config": "files fleet-config", "services": "files services.json",
-           "registry": "files nova-registry.json", "tool_grants": "files tool-grants"}
+PLACE = r"(.+?)(?: is not carried: |: )"
+COUNTED = {"window": r"v1's (\S+) is not carried: ", "secrets": r"([A-Za-z0-9_-]+)'s secrets for ([A-Za-z0-9._-]+), which v1 cannot open", "house": r".*?(house(?:/[\w.-]+)*)",
+           **dict.fromkeys(("memory", "cairns", "credential_names", "fleet_config", "services"), PLACE)}
 # Where each harness keeps its login under its home (app/migration/importer_roster.cpp).
 LOGINS = {"codex": ".codex/auth.json", "grok": ".grok/auth.json", "muse": ".config/muse/auth.json",
           "antigravity": ".gemini/antigravity-cli/antigravity-oauth-token"}
@@ -1576,24 +1576,28 @@ class Run:
             say("%s  %s: %d, the first: %s" % (lead, kind, len(of), of[0].split(": ", 1)[-1][:200]))
 
     def as_said(self, x, y):
-        """The counter's lines of v1 and v2 without those that differ where the import said what is missing."""
-        known = self.said_missing()
-        other = {k for k in known if [l for l in x if l.startswith(k + " ")] != [l for l in y if l.startswith(k + " ")]}
-        for l in sorted(other):
-            say("  %s: not equal, as the import said" % l)
-        kept = lambda ls: [l for l in ls if not any(l.startswith(k + " ") for k in other)]
-        return kept(x), kept(y)
+        """The counter's lines of v1 and v2, v1's without what the import said stays there: that file, that vault, and nothing beside it.
+        v1 is counted again for it, so that all the rest is compared as ever, and what is compared later (v1.counts) is that too."""
+        left = self.said_missing()
+        if left:
+            for path in left:
+                say("  not compared, as the import said: " + path)
+            text = self.count_v1(*(word for path in left for word in ("--without", path)))
+            with open(self.path("v1.counts"), "w") as f:
+                f.write(text)
+            x = text.splitlines()
+        return x, y
 
     def said_missing(self):
-        """How the counter's lines begin that may differ, for the import said why. A vault's: of the seats it named, and no other's."""
-        known = set()
+        """The files of v1's, below its directory or `client:` its window's, that the import named as left there. A notice this does not
+        know the form of names none: then the counts differ, and the switch stops."""
+        out = []
         for n in self.s.get("came", []):
-            kind = n.split(":")[0]
-            known.update(COUNTED[kind].split("|") if kind in COUNTED else ())
-            seat = re.match(r"secrets: ([A-Za-z0-9_-]+)'s secrets for ", n)  # another form frees none, and the switch stops
-            if seat:
-                known.add("secrets_of " + seat[1])
-        return known
+            kind, _, words = n.partition(": ")
+            found = re.match(COUNTED[kind], words) if kind in COUNTED else None
+            if found:
+                out.append({"window": "client:%s", "secrets": "vault/%s/%s"}.get(kind, "%s") % found.groups())
+        return sorted(set(out))
 
     def counts(self):
         with concurrent.futures.ThreadPoolExecutor(2) as both:

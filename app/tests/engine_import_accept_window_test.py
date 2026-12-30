@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(dir=SCRATCH) as at:
             v1 = said(sys.executable, "-I", COUNT, root / "v1", root / "v1-home", client, "--quick").splitlines()
             differ = [(a, b) for a, b in zip(v1, v2) if a != b] or (len(v1) != len(v2) and [("lines", len(v1), len(v2))])
             assert not differ, f"v1 and v2 differ: {differ}"
-            seen.add(next(line for line in v2 if line.startswith("window ")))
+            seen.add(tuple(line for line in v2 if line.startswith("window_")))
             print("ok  ", what)
         except AssertionError as e:
             wrong.append(what)

@@ -32,7 +32,7 @@ p.add_argument("--table")
 p.add_argument("--known")
 p.add_argument("--only")
 p.add_argument("--jobs", type=int, default=8)
-p.add_argument("--fixtures", default="fixture,fixture-homes,fixture-live")
+p.add_argument("--fixtures", default="fixture-rich,fixture,fixture-homes,fixture-live")
 o = p.parse_args()
 
 loader = importlib.machinery.SourceFileLoader("nexus_switch", o.switch)
@@ -41,6 +41,7 @@ sys.dont_write_bytecode = True
 loader.exec_module(switch)
 switch.say = lambda *_a: None
 LIMIT = 60
+RELEASED = ["--released"]
 
 
 def run(words, **env):
@@ -55,7 +56,7 @@ class Compared(switch.Run):
     """The switch's own comparison, over a directory of this test's."""
     def __init__(self, room, came):
         self.s, self.v1, self.home, self.client, self.quiet = {"came": came}, str(room.v1), str(room.v1) + "-home", str(room.v1) + "-client", False
-        self.room = room
+        self.room, self.to, self.rehearsal = room, str(room.v2), False
 
     def count_v1(self, *how):
         return self.room.count(*how)
@@ -66,15 +67,16 @@ class Compared(switch.Run):
 
 class Room:
     """One made-up v1 and what is imported from it, for one worker."""
-    def __init__(self, at, made):
+    def __init__(self, at, made, *more):
         self.at, self.v1, self.v2, self.made = at, at / "v1", at / "v2", made
         at.mkdir(parents=True)
-        code, _out, err = run([o.accept, made, self.v1])
+        code, out, err = run([o.accept, made, self.v1, *(m for m in more if m)])
         assert code == 0, err
+        self.what = out.strip()
         self.more = [Path(str(self.v1) + tail) for tail in ("-home", "-client")]
         for d in self.more:
             d.mkdir(exist_ok=True)
-        self.said = self.count()
+        self.said, self.released = self.count(), self.count(*RELEASED)
         self.resolved = None
 
     def count(self, *how):
@@ -98,28 +100,82 @@ class Room:
             return "v2 does not count: " + err.strip()[:160]
         came = [l.split("\t", 2)[1] + ": " + l.split("\t", 2)[2].replace(switch.CAME, "", 1)
                 for l in (self.v2 / "import-receipt").read_text(errors="replace").splitlines() if l.startswith("notice\t") and switch.CAME in l]
-        a, b = Compared(self, came).as_said(self.said.splitlines(), out.splitlines())
+        compared = Compared(self, came)
+        a, b = compared.as_said(self.said.splitlines(), out.splitlines())
         if a != b:
             return "differs: " + ", ".join(dict.fromkeys(" ".join(l.split()[:1]) for l in [*(l for l in b if l not in a), *(l for l in a if l not in b)])) if set(a) != set(b) else "differs in order"
+        try:
+            compared.logins()
+        except switch.Stop as e:
+            return "the logins differ: " + re.sub(r"/\S+/", "", str(e))[:120]
         code, _out, err = run([o.engine, "import", "--release-v1", "--from", self.v1, "--to", self.v2], **env)
         if code != 0:
             return "the release stops: " + (err.strip().splitlines() or ["exit %s" % code])[-1][:160]
-        code, out, err = run([o.accept, "counts", self.v2, "--quick"])
+        code, out, err = run([o.accept, "counts", self.v2, "--quick", *RELEASED])
         if code != 0:
             return "released, v2 does not count: " + err.strip()[:160]
-        out = [l for l in out.splitlines() if released(l)]
-        want = [l for l in self.said.splitlines() if released(l)]
+        out, want = out.splitlines(), self.released.splitlines()
         if out != want:
-            differ = [l.split()[0] for l in out if l not in want]
-            return "released, differs: " + ", ".join(dict.fromkeys(differ))
+            return "released, differs: " + ", ".join(dict.fromkeys(l.split()[0] for l in [*(l for l in out if l not in want), *(l for l in want if l not in out)]))
         got = run([o.accept, "resolve", self.v2])[:2]
         if self.resolved is None:
             self.resolved = got
         return "" if got == self.resolved else "released, a reply or a timer is lost"
 
 
-def released(line):
-    return re.match(r"(session|entries) ", line) is not None
+# Two values of v1's that change places: what v1 had before and v2 has after must differ.
+SWAPPED_FILES = {"the logins of two accounts": ("v1/harness/codex/codex-a/.codex/auth.json", "v1/harness/codex/codex-b/.codex/auth.json"),
+                 "the Claude sign-ins of two accounts": ("v1/accounts/acct-north/oauth-token", "v1/accounts/acct-south/oauth-token"),
+                 "the memories of two AIs": ("v1/ais/alder/memory/MEMORY.md", "v1/ais/birch/memory/MEMORY.md")}
+SWAPPED_WORDS = {"what is typed to two AIs": ("v1-client/composers.txt", b"Draft of alder", b"Draft of cedar"),
+                 "what waits in two AIs' prompts": ("v1-client/composers.txt", b"Held of alder", b"Held of birch"),
+                 "which of two conversations is quiet": ("v1-client/session-quiet.txt", b'" 1\n', b'" 0\n'),
+                 "two tabs": ("v1-client/tab-layout.json", b"ai:dale", b"ai:birch"),
+                 "when two accounts are back": ("v1/credits", b"999\n", b"988\n"),
+                 "two changes to the window": ("v1-client/ui-layer-history.jsonl", b"clock_ink", b"body_size")}
+
+
+def swaps(at):
+    """[(what, whether the comparison says it)]"""
+    first = Room(at / "none", "fixture-rich")
+    assert first.one() == "", first.one()
+    many = int(run([o.accept, "fixture-rich", at / "many"])[1])
+
+    def of(n):
+        room = Room(at / str(n), "fixture-rich", str(n) if isinstance(n, int) else None)
+        what = room.what
+        if not isinstance(n, int):
+            what = n
+            if n in SWAPPED_FILES:
+                a, b = (room.at / f for f in SWAPPED_FILES[n])
+                one, other = a.read_bytes(), b.read_bytes()
+                a.write_bytes(other), b.write_bytes(one)
+            else:
+                f, one, other = SWAPPED_WORDS[n]
+                f = room.at / f
+                text = f.read_bytes()
+                assert one in text and other in text, n
+                f.write_bytes(text.replace(one, b"\0").replace(other, one).replace(b"\0", other))
+        room.said, room.released = room.count(), room.count(*RELEASED)
+        itself = room.one()
+        if itself:
+            return what, "", "with these two exchanged v1 and its import do not agree: " + itself
+        # v2 of the exchanged against v1 as it was: what an import that exchanges them would leave.
+        room.clear()
+        assert run([o.engine, "import", "--from", room.v1, "--to", room.v2, "--home", room.more[0], "--client", room.more[1]])[0] == 0
+        lines = set(run([o.accept, "counts", room.v2, "--quick"])[1].splitlines()) ^ set(first.said.splitlines())
+        if not lines:
+            compared = Compared(first, [])
+            compared.to = str(room.v2)
+            try:
+                compared.logins()
+            except switch.Stop:
+                lines = {"the_logins"}
+        shutil.rmtree(room.at)
+        return what, ", ".join(sorted({l.split()[0] for l in lines})), ""
+
+    with concurrent.futures.ThreadPoolExecutor(o.jobs) as pool:
+        return list(pool.map(of, [*range(1, many + 1), *SWAPPED_FILES, *SWAPPED_WORDS]))
 
 
 rows = [l.split("\t") for l in Path(o.lines).read_text().splitlines()]
@@ -127,7 +183,15 @@ only = o.only.split(",") if o.only else None
 rows = [r for r in rows if not only or r[1] in only]
 began = time.monotonic()
 seen, reached = {}, collections.defaultdict(set)
+blind = []
 with tempfile.TemporaryDirectory(dir=o.scratch) as at:
+    if "fixture-rich" in o.fixtures:
+        exchanged = swaps(Path(at).resolve() / "swaps")
+        for what, seen_in, wrong_with in exchanged:
+            if wrong_with or not seen_in:
+                blind.append(f"exchanged and not seen: {what}: {wrong_with}")
+        print("\n".join(f"  {what}: {seen_in or 'NOT SEEN'}" for what, seen_in, _w in exchanged))
+        print(f"{len(exchanged)} pairs exchanged, {len(exchanged) - len(blind)} seen")
     for made in o.fixtures.split(","):
         first = Room(Path(at).resolve() / made / "first", made)
         why = first.one()
@@ -176,7 +240,7 @@ if o.known:
             what, how, why = l.rsplit(" | ", 2)
             known[what, how] = why
     now = {("%s %s %s" % (a, b, c), how): line for a, b, c, how, line in green + unrun}
-    wrong = [f"a blind spot nobody has given a reason for: {k[0]} | {k[1]} (line {line})" for k, line in now.items() if k not in known]
+    wrong = blind + [f"a blind spot nobody has given a reason for: {k[0]} | {k[1]} (line {line})" for k, line in now.items() if k not in known]
     wrong += [f"no blind spot any more: {k[0]} | {k[1]}" for k in known if k not in now]
     print("\n".join(wrong))
     sys.exit(bool(wrong))

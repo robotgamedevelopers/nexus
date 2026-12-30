@@ -29,10 +29,10 @@ if(NOT v1_counts STREQUAL v2_counts)
     message(FATAL_ERROR "engine_import_accept_test: the counts differ:\n--- v1\n${v1_counts}--- the import\n${v2_counts}")
 endif()
 # The two agree on something: every kind the made-up v1 holds.
-foreach(line "sessions 6 next 7" "tabs 3 1 main 1 2 names " "left_out cleared 3 tabs 2 mail 1 settings 1 goals 1 unsent 1 cut 0\n" "entries person 8 ai 11 notice 8 tool 3 bus 10" "settings 6 sha256 " "messages 10 delivered 7 returned 0 held 3 "
+foreach(line "sessions 6 next 7" "tabs 3 1 main 1 2 names " "left_out cleared 3 tabs 2 mail 1 settings 1 goals 1 unsent 1 cut 0\n" "entries person 8 ai 11 notice 8 tool 3 bus 10" "settings 6\n" "setting_goal 2 " "no_ai 0 " "messages 10 delivered 7 returned 0 held 3 "
              "notes 2 taken 1 files 1 bytes 17 " "wakes 2 repeating 1 " "owed sessions 2 open 2 waiting 6 queued 3 working 0"
              "duty 2 off 1 " "ended_work 2 " "own_work 3 next 4 " "credits 1 "
-             "session_facts goals 2 names 2 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " " drafts 2 " "quiet 0 conversations 1 " "secrets 15 "
+             "session_facts goals 2 names 2 archived 1 automatic 1 clean 0 " "notes_off ais 1 kinds 2 " " changes 2 " "window_drafts 2 " "window_held 1 " "quiet_default 0\n" "quiet 1 " "secrets 15 "
              "driver_launch 2 " "reserve capacity 8 "
              "files cairn 3 " "files fleet-config 5 " "files nexus-config/credentials.json 1 " "files nova-registry.json 1 "
              "files services.json 1 " "files ssh-identities.json 1 " "files tool-grants 1 " "left_behind 5 " "asked_every 7\n" "identities 1 " " ais 2 without_definition 0\n")
@@ -45,6 +45,11 @@ endforeach()
 run("the release" ignored "${ENGINE}" import --release-v1 --from "${v1}" --to "${to}")
 # What a conversation shows is as it was once what v1 held is v2's to give.
 run("the released counts" released "${ACCEPT}" counts "${to}")
+run("v1's counts, released" v1_released "${PYTHON3}" -I "${COUNT}" "${v1}" "${v1}-home" "${v1}-client" --released)
+run("the import's, released" v2_released "${ACCEPT}" counts "${to}" --released)
+if(NOT v1_released STREQUAL v2_released)
+    message(FATAL_ERROR "engine_import_accept_test: released, the counts differ:\n--- v1\n${v1_released}--- v2\n${v2_released}")
+endif()
 foreach(counts v1_counts released)
     string(REGEX MATCHALL "(session|entries) [^\n]*" ${counts}_shown "${${counts}}")
 endforeach()

@@ -218,9 +218,19 @@ public:
         if (const Status st = read_v1_notes(v1, kKind, notes); !st.ok()) return st;
         epoch_ = notes.epoch;
         if (const Status st = read_v1_roster(v1, kKind, roster_, has_roster_); !st.ok()) return st;
-        for (const auto& [id, entries] : store_.of_no_ai) {
-            read_notices_.push_back(kCameWithout + std::string("session ") + std::to_string(id) + (id == 0 ? " has no number" : " names no AI") +
-                                    ", so no AI can show it: its " + std::to_string(entries) + " entries stay in v1");
+        for (const auto& [id, all] : store_.of_no_ai) {
+            // Everything it has, for the comparison counts it all (app/tests/engine_import_accept.cpp no_ai).
+            std::string has = std::to_string(all.entries) + (all.entries == 1 ? " entry" : " entries");
+            const auto also = [&](std::size_t n, const std::string& one) {
+                if (n != 0) has += ", " + std::to_string(n) + " " + one + (n == 1 ? "" : "s");
+            };
+            also(all.prompts, "unsent prompt");
+            also(all.messages, "message");
+            also(all.open_turn, "open turn");
+            also(all.goal, "goal");
+            also(all.ended_work, "notice");
+            read_notices_.push_back(kCameWithout + std::string("session ") + std::to_string(id) + kOfNoAi + ", so no AI can show it: all it has stays in v1: " + has +
+                                    (all.messages != 0 ? " (messages it was not given)" : "") + (all.ended_work ? " (the notice is of ended work)" : ""));
         }
         for (auto it = store_.sessions.begin(); it != store_.sessions.end();) {
             V1Session& s = it->second;

@@ -89,6 +89,7 @@ std::string v1_tab(std::uint64_t id, const V1SessionInfo& info);
 
 // How the notices of what is left out on purpose begin, behind their number or their tab: the acceptance counter counts them by these
 // (app/tests/engine_import_accept.cpp left_out).
+inline constexpr const char* kOfNoAi = " names no AI";
 inline constexpr const char* kLeftCleared = " from before the last /clear of ";
 inline constexpr const char* kLeftClearedMail = " a /clear put behind it before it was given";
 inline constexpr const char* kLeftSettings = ": its model and effort are not set";
