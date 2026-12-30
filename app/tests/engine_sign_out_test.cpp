@@ -41,6 +41,7 @@ using test::require;
 
 const std::string kSecret = "fakeRt8vQmTrXw4kGdHbN2pL7cJ9sZ1";
 const std::string kToken = "[REDACTED]" + std::string(55, 'q') + "AA";
+const std::string kCallback = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=fakeState";
 const std::string kCodex = R"({"auth_mode":"chatgpt","tokens":{"id_token":"a.b.c","access_token":"x","refresh_token":")" + kSecret + "\"}}";
 
 std::string read(const fs::path& p) {
