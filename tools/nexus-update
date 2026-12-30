@@ -180,12 +180,28 @@ class Update:
         began, told = time.monotonic(), 60
         # The lock is free a moment before the process is gone, and until then `open` would only bring that one to the front.
         while self.there(family):
+            again = self.opened_again(family)
+            if again:
+                say(f"nexus was opened again meanwhile (process {again}): it is asked to end too")
+                family += [again, *children(again).values()]
             if time.monotonic() - began > told:
                 say(f"nexus (processes {' '.join(map(str, family))}) has not ended after {told} s; it was asked to, and is waited for. "
                     "Does it hang: SWITCH-STEPS.md, F1, says from when on `kill -9` of these is right. This then goes on by itself")
                 told += 60
             time.sleep(0.1)
         say(f"nexus has ended (process {pid})")
+
+    def opened_again(self, family):
+        """The number of another nexus than the one that was asked, which is asked now: launchd opens it again when it crashed as
+        it ended, or was killed because it hung. 0: none."""
+        try:
+            pid = holder(self.state)
+            if pid <= 0 or pid in family:
+                return 0
+            os.kill(pid, signal.SIGTERM)
+            return pid
+        except (OSError, ValueError):
+            return 0
 
     def there(self, family):
         """Whether nexus or one of these processes is there. A look that fails says nothing, and is taken again: it was asked to

@@ -87,6 +87,12 @@ def main():
                       ["server", "supervise", "--launchd", "--dir", str(never)], ["--headless", "--state-dir"]):
             status, said = opened(*words, limit=10)
             check(status == 2 and "Nexus.app:" in said, f"{words[0]}...{words[-1]!r} is refused ({status}): {said[-200:]}")
+        # The same as launchd starts the login item: a start that is refused is not tried again and again.
+        for words in (["window", str(never)], []):
+            r = subprocess.run([PROGRAM, *words], env={**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-client"},
+                               capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "Nexus.app:" in r.stderr, f"started by launchd, {words or 'a copy'} is refused with 0 "
+                  f"({r.returncode}): {r.stderr[-200:]}")
         check(not never.exists(), "a refused start makes no state directory")
         # A build, or a copy to try, opened as a double-click does: never on the person's own state.
         status, said = opened(limit=10)
@@ -156,6 +162,14 @@ def main():
             seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
             check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
                   f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
+            # Asked to end while it is only starting: an end like any other, for launchd opens one that a signal ended again.
+            early = scratch / "early"
+            started.append(nexus(early))
+            wait_for("its claim", 30, lambda: (early / "client.sock").exists())
+            started[-1].send_signal(signal.SIGTERM)
+            started[-1].wait(60)
+            check(started[-1].returncode == 0 and not (early / "store").exists(),
+                  f"nexus asked to end as it starts ends in order ({started[-1].returncode})")
         finally:
             # Asked to quit, not killed: a killed one's server goes on for a moment, writing in what is removed below.
             for p in started:

@@ -180,6 +180,36 @@ def hangs():
     print("ok   a nexus that hangs as it ends: named, with the page that says what to do")
 
 
+def opened_again():
+    """A nexus that is killed because it hangs, or crashes as it ends, is opened again by launchd: that one is asked to end too, and
+    the apps change places once it has."""
+    runs, asked, looks = [7], [], [0]
+
+    def looked(state):
+        looks[0] += 1
+        assert looks[0] < 1000, "it waits for a nexus nobody asked to end"
+        if looks[0] == 5:
+            runs[0] = 9
+        return runs[0]
+
+    def ask(pid, signal):
+        asked.append(pid)
+        if pid == 9:
+            runs[0] = 0
+    tool.children, tool.any_there, tool.holder = lambda pid: {"--app-server": pid + 1}, lambda pids: bool(runs[0]), looked
+    tool.time.sleep, tool.time.monotonic, os.kill = lambda s: None, lambda: 0, ask
+    said, os.write = [], lambda fd, words: said.append(words.decode()) or len(words)
+    try:
+        def check(case):
+            del case.update.end
+            case.update.end(7)
+        with_case(check)
+    finally:
+        os.write, tool.time.sleep, tool.time.monotonic, os.kill = write, sleep, monotonic, kill
+    assert asked == [7, 9] and "opened again meanwhile (process 9)" in said[0], (asked, said)
+    print("ok   a nexus that launchd opens again while the update waits for its end: asked to end too")
+
+
 def one_at_a_time():
     with tempfile.TemporaryDirectory() as at:
         first = tool.only_one(Path(at) / "updates", "nexus-switch")
@@ -194,6 +224,7 @@ def one_at_a_time():
 
 
 hangs()
+opened_again()
 one_at_a_time()
 log_that_fails()
 exchange_that_fails()

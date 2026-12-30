@@ -3,6 +3,7 @@
 // at frame boundaries, crash fallback to Rescue View, and Core Layer 4 SSP client E2E.
 #include "app/engine/application_pair.h"
 #include "app/engine/engine.h"
+#include "app/engine/login_item.h"
 #include "app/engine/macos_travel.h"
 #include "app/engine/server_path.h"
 #include "app/engine/shell_setup.h"
@@ -229,8 +230,12 @@ constexpr char kNoWindow = 'n';  // it was started headless: there is none to sh
 constexpr auto kClaimBudget = std::chrono::seconds(25);
 constexpr int kAnswerMs = 500;
 
-// ok: this process has it. busy: another has, and `answer` is what it said, 0 for nothing.
-cp::Status claim_state(const std::string& state_dir, StateClaim& claim, char& answer) {
+// launchd, and `kill`, ask with this one: nexus quits as from its menu, also when it is only starting.
+volatile std::sig_atomic_t asked_to_end = 0;
+
+// ok: this process has it, or, where it only looks (`take` false), nobody has. busy: another has, and `answer` is what it said,
+// 0 for nothing.
+cp::Status claim_state(const std::string& state_dir, bool take, StateClaim& claim, char& answer) {
     answer = 0;
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(state_dir).parent_path(), error);
@@ -239,20 +244,36 @@ cp::Status claim_state(const std::string& state_dir, StateClaim& claim, char& an
     const std::string name = state_dir + "/client.sock";
     const auto until = std::chrono::steady_clock::now() + kClaimBudget;
     for (;;) {
-        auto status = cp::Listener::listen(name, claim.opened);
-        if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
-        if (status.code != cp::Code::busy) return status;
         cp::Handle first;
+        cp::Status status;
+        if (take) {
+            status = cp::Listener::listen(name, claim.opened);
+            if (status.code == cp::Code::too_long) status = cp::Lock::try_acquire(name + ".lock", claim.lock);
+        } else if (cp::connect_local(name, first).ok()) {
+            status = {cp::Code::busy, 0, "it has " + name};
+        }
+        if (status.code != cp::Code::busy || asked_to_end) return status;
         std::size_t got = 0;
-        if (cp::connect_local(name, first).ok() &&
+        if ((first.valid() || cp::connect_local(name, first).ok()) &&
             cp::read_some_timeout(first, &answer, 1, kAnswerMs, got).ok() && got == 1) return status;
         if (std::chrono::steady_clock::now() >= until) return status;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
 
-// launchd, and `kill`, ask with this one: nexus quits as from its menu.
-volatile std::sig_atomic_t asked_to_end = 0;
+// The login item runs this very program, and again after a crash. v1's, or one for another copy, is not that.
+bool login_item_is_this(const std::filesystem::path& home) {
+    const auto file = home / "Library/LaunchAgents" / (std::string(ae::kLoginItem) + ".plist");
+    NSString* path = [NSString stringWithUTF8String:file.c_str()];
+    NSDictionary* item = path == nil ? nil : [NSDictionary dictionaryWithContentsOfFile:path];
+    NSDictionary* again = item[@"KeepAlive"];
+    NSArray* words = item[@"ProgramArguments"];
+    NSString* self = [NSBundle mainBundle].executablePath;
+    if (self == nil || ![again isKindOfClass:NSDictionary.class] || ![again[@"SuccessfulExit"] isEqual:@NO] ||
+        ![words isKindOfClass:NSArray.class] || words.count != 1 || ![words[0] isKindOfClass:NSString.class] || [words[0] length] == 0) return false;
+    std::error_code error;
+    return std::filesystem::equivalent([words[0] fileSystemRepresentation], self.fileSystemRepresentation, error) && !error;
+}
 
 int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headless, bool overlay, bool once,
                     bool fault_once, cp::Listener& opened) {
@@ -309,7 +330,6 @@ int run_live_window(EngineConfig cfg, const std::string& dylib_path, bool headle
     pair.native_window = [&presenter](bool there) { presenter.set_there(there); };
     if (notifies) pair.notice = [](const ae::notice_channel::Notice& notice) { ae::show_system_notice(notice); };
     presenter.on_terminate([&pair] { pair.quit_and_wait(); });
-    std::signal(SIGTERM, [](int) { asked_to_end = 1; });
     pair.begin();
     // The window itself cannot go on: the children still end in order, with what they hold saved.
     const auto give_up = [&](const cp::Status& st) {
@@ -399,6 +419,9 @@ int main(int argc, char** argv) {
         namespace ci = nexus::core::interface;
         namespace cp = nexus::core::platform;
 
+        // Its children are not the login item.
+        const bool by_item = opened_by_login_item(std::getenv("XPC_SERVICE_NAME"));
+        if (by_item) (void)::unsetenv("XPC_SERVICE_NAME");
         const bool no_shell_path = bare_path(std::getenv("PATH") ? std::getenv("PATH") : "");
         {
             const char* given = std::getenv("PATH");
@@ -464,7 +487,7 @@ int main(int argc, char** argv) {
                 // Never opened as if it had not been said: a login item or a supervisor with words of another program's
                 // would have a second nexus on the default state directory.
                 tell("\"" + arg + "\" is no argument of nexus");
-                return 2;
+                return refused_exit(2, by_item);
             }
             if (value_missing) {
                 std::fprintf(stderr, "Nexus.app: %s needs a value\n", arg.c_str());
@@ -477,18 +500,21 @@ int main(int argc, char** argv) {
             if (cfg.repo_root.empty()) {
                 std::fprintf(stderr, "Nexus.app: missing readable Resources/scripts/sprint/dashboard.star; "
                                      "rebuild Nexus.app or supply --repo-root\n");
-                return 1;
+                return refused_exit(1, by_item);
             }
         }
 
         const bool application_child = mode == "app-window" || mode == "app-server";
+        bool hands_over = false;
         if (mode == "interactive" || application_child) {
             const char* home = NSHomeDirectory().fileSystemRepresentation;
+            // launchd is asked to open it, which opens it again after a crash.
+            hands_over = hands_to_login_item(argc, by_item) && home != nullptr && login_item_is_this(home);
             const auto status = resolve_desktop_state(cfg.state_dir, home ? home : "",
                                                       headless || application_child, cfg.state_dir);
             if (!status.ok()) {
                 tell(status.what);
-                return 2;
+                return refused_exit(2, by_item);
             }
         }
 
@@ -501,9 +527,16 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Nexus.app: --once requires --headless\n");
                 return 2;
             }
+            std::signal(SIGTERM, [](int) { asked_to_end = 1; });
             StateClaim claim;
             char answer = 0;
-            if (const auto status = claim_state(cfg.state_dir, claim, answer); answer == kShown) {
+            auto status = claim_state(cfg.state_dir, !hands_over, claim, answer);
+            if (hands_over && status.ok() && !asked_to_end) {
+                if (login_item_opened()) return 0;
+                status = claim_state(cfg.state_dir, true, claim, answer);
+            }
+            if (asked_to_end) return 0;
+            if (answer == kShown) {
                 std::fprintf(stderr, "Nexus.app: nexus is open already on %s, and its window is shown\n",
                              cfg.state_dir.c_str());
                 return 0;
@@ -511,12 +544,13 @@ int main(int argc, char** argv) {
                 // `what` names the process that has it.
                 tell(answer == kNoWindow ? "nexus runs already on " + cfg.state_dir + ", started without a window: " + status.what
                                          : "nexus is open already on " + cfg.state_dir + " and does not answer: " + status.what);
-                return answer == kNoWindow ? 0 : 1;
+                return answer == kNoWindow ? 0 : refused_exit(1, by_item);
             } else if (!status.ok()) {
                 tell(status.what);
-                return 1;
+                return refused_exit(1, by_item);
             }
             if (no_shell_path) take_shell_path();
+            if (asked_to_end) return 0;
             return run_live_window(cfg, dylib_path, headless, overlay, once, fault_once, claim.opened);
         }
 

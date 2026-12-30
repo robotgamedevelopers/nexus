@@ -35,10 +35,11 @@ it goes on where it was: what is done and still true is not done twice, what was
   after      counted again: every AI, tab, message, timer, note and account is there
   app        v2's app in the place of v1's, which is kept in WORK (nexus-update-client, one exchange)
   start      that app opened, or --start-v2. v2 starts with every AI held: no driver, no mail, no timer, no login used, until `lift`.
+             launchd opens it, as the login item v1's window had, and opens it again whenever it ends by a fault.
              Up to there the way back costs nothing.
 back: from wherever `go` stopped. v2 is ended by its app's own process, never killed. Nothing of this writes in v1's directory, so
-what changed there since the switch is somebody's work: it is named and stays. v2's state and app are put aside in WORK, v1's app is
-put back, v1's server and window start. It says what v1 does again (mail, prompts and timers that waited in it at the switch), and
+what changed there since the switch is somebody's work: it is named and stays. v2's state and app are put aside in WORK, v1's app and
+login item are put back, v1's server and window start. It says what v1 does again (mail, prompts and timers that waited in it at the switch), and
 which AIs wrote in their memory in v2: `memories` brings those files into v1. --restore: v1's directory (and nothing else) as it was
 at the switch; the changed one is kept in WORK. Needed only when v1's state does not read.
 rehearse: go, v2's server for --serve seconds with every AI held, back and go again on a COPY of v1's directory made in WORK, behind a wall of the kernel's (macOS): no network, no
@@ -62,6 +63,9 @@ import argparse, concurrent.futures, ctypes, errno, fcntl, hashlib, json, os, pl
 STEPS = ["before", "backup", "import", "receipt", "counts", "release", "guard", "open", "after", "app", "start", "homes"]
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 APP_ID = "com.robotgamedevelopers.nexus"
+# v1's login item, which opens nexus's window (macos/com.robotgamedevelopers.nexus-client.plist). v2's has its name and its place
+# (app/engine/login_item.h), so that no login opens nexus twice.
+ITEM = APP_ID + "-client"
 # A notice of the import with one of these in it stops the switch, unless its name is given to --accept.
 # How a notice begins that names an item that came over with a part missing, or stayed in v1 (app/migration/importer.h). It stops
 # nothing, and is listed at the end. The counter's line that then differs, by the import's kind:
@@ -806,7 +810,79 @@ class Run:
         ask("v2's app is whole as it was signed", r.returncode == 0, "" if r.returncode == 0 else "NO: " + r.stdout.strip()[-300:])
         r = self.ask(self.way("quarantine", ["/usr/bin/xattr", "-p", "com.apple.quarantine"]) + [self.app], 120, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         ask("macOS opens v2's app without a question (it was built here, not downloaded)", r.returncode != 0, "" if r.returncode else "NO: it is marked as downloaded")
+        if self.has_launchd():
+            off = re.search(r'"%s" => (disabled|true)' % re.escape(ITEM), self.launchd("print-disabled", "gui/%d" % os.getuid())[1])
+            ask("launchd may open v2's app, and again after a crash", not off, off and "NO: nexus's login item is turned off. System Settings, "
+                "General, Login Items: allow nexus in the background")
         return wrong
+
+    def has_launchd(self):
+        """A test names its own launchctl, and one that names another `open` alone gets none."""
+        return "launchctl" in self.ways or sys.platform == "darwin" and "open-app" not in self.ways
+
+    def launchd(self, verb, target):
+        r = self.ask(self.way("launchctl", ["/bin/launchctl"]) + [verb, target], 120, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return r.returncode, r.stdout.strip()
+
+    @staticmethod
+    def item():
+        return os.path.expanduser("~/Library/LaunchAgents/%s.plist" % ITEM)
+
+    def take_item(self):
+        """The login item made v2's, v1's kept in WORK: the command that has launchd open the app, and the log it then has. None:
+        launchd does not do it here."""
+        if not self.has_launchd():
+            return None
+        at, kept, log = self.item(), self.path("login-item.plist"), os.path.join(os.path.dirname(self.work), "updates/nexus.log")
+        job = {"Label": ITEM, "AssociatedBundleIdentifiers": APP_ID, "LimitLoadToSessionType": "Aqua", "ProcessType": "Interactive",
+               "ProgramArguments": [os.path.join(self.installed, "Contents/MacOS/Nexus")],
+               # Again after a crash or a kill, and not after an end that was asked for, which exits 0. Never sooner than 10 s after
+               # the last start, as v1's server.
+               "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
+               # As long as the app may take to end in order (core/boot/ordered_stop.h kServiceEndSeconds).
+               "ExitTimeOut": 72, "AbandonProcessGroup": True, "StandardOutPath": log, "StandardErrorPath": log}
+        try:
+            if "item" not in self.s:
+                had = os.path.lexists(at)
+                if had:
+                    shutil.copy2(at, kept, follow_symlinks=False)
+                self.s["item"] = had
+                self.save()
+            for d in (os.path.dirname(at), os.path.dirname(log)):
+                os.makedirs(d, exist_ok=True)
+            os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
+            with open(at + ".new", "wb") as f:
+                plistlib.dump(job, f)
+            os.replace(at + ".new", at)
+            self.drop_item()
+        except (OSError, Stop) as e:
+            say("  the login item was not made v2's: %s" % e)
+            return None
+        return self.way("launchctl", ["/bin/launchctl"]) + ["bootstrap", "gui/%d" % os.getuid(), at], log
+
+    def drop_item(self):
+        """launchd forgets the login item until the next login, and opens nothing more. An app of its that runs is asked to end."""
+        if "item" in self.s:
+            target = "gui/%d/%s" % (os.getuid(), ITEM)
+            self.launchd("bootout", target)
+            until(self.patience(10), lambda: self.launchd("print", target)[0])
+
+    def item_back(self):
+        """v1's login item as it was, for the next login; none, where it had none."""
+        if "item" not in self.s:
+            return
+        at, kept = self.item(), self.path("login-item.plist")
+        try:
+            if self.s["item"]:
+                shutil.copy2(kept, at + ".new", follow_symlinks=False)
+                os.replace(at + ".new", at)
+            elif os.path.lexists(at):
+                os.unlink(at)
+        except OSError as e:
+            say("  the login item is v2's still, and v1's is %s: %s" % (kept if self.s["item"] else "none", e))
+            return
+        self.s.pop("item")
+        self.save()
 
     def agents(self):
         """The launch agents of this login that run v1's server on this directory."""
@@ -1549,19 +1625,25 @@ class Run:
                 say("  v1's server runs, and its window was not opened: open %s" % (self.s.get("installed") or self.installed))
 
     def start(self, cmd):
-        log, given = None, bool(cmd)
+        log, given, item = None, bool(cmd), None
         if not cmd and self.app:
             opener, log = self.way("open-app", ["/usr/bin/open"]), self.path("v2.log")
             os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
             plain = shlex.join(opener + [self.installed])
             cmd = shlex.join(opener + ["--stdout", log, "--stderr", log, self.installed])
+            item = self.take_item()
         if not cmd:
             say("  not started: no --start-v2")
             return
         self.s["v2_ran"] = True
         self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
         env = self.as_finder() if self.app and not given else None
-        r = self.command(cmd, env)
+        r = self.command(shlex.join(item[0]) if item else cmd, env)
+        if item and r.returncode and not self.v2_processes():
+            say("  launchd did not take the login item (exit %d): v2 is opened without it, and nothing opens it again after a crash" % r.returncode)
+            item, r = None, self.command(cmd, env)
+        if item:
+            log = item[1]
         if log and r.returncode and not self.v2_processes():  # launchd may not write there (another drive): v2 starts all the same
             say("  not opened with its log at %s (exit %d): opened without one" % (log, r.returncode))
             cmd, log = plain, None
@@ -1736,6 +1818,7 @@ class Run:
             if self.s.get("lifted"):
                 raise Stop("v2 has worked on %s since `lift`, and does not run now: start it as you would any day. This script does "
                            "nothing more to its state but by `back`" % self.to)
+            self.drop_item()  # nor does launchd open it meanwhile
             self.s.pop("v2_ran", None)  # it was started and has ended: what is done is done, and it is started again
         if self.s.pop("back", None):
             for ai in sorted(self.s.get("memories", {})):  # of the last time: they are not mixed with this one's
@@ -1902,6 +1985,10 @@ class Run:
         """v2 ended, all of it, and its state put aside at once: from here on nothing that opens v2's app finds that state."""
         if not stop_v2 and not self.rehearsal:  # none was opened there, and the wall lets no `ps` look for one
             self.end_v2()
+        if not self.rehearsal and "item" in self.s:
+            # Before --stop-v2: launchd would open again what that kills. One that crashed as it ended may be opened already.
+            self.drop_item()
+            stop_v2 or until(self.patience(75), self.v2_gone)
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if stop_v2:
                 r = self.command(stop_v2)
@@ -1917,6 +2004,7 @@ class Run:
             left = self.v2_processes()
             if left:
                 raise Stop(self.left_of_v2(left))
+        self.item_back()
         kept = self.s.setdefault("memories", {})
         try:
             kept.update(self.take_back_memories())
