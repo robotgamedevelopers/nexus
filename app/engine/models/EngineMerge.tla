@@ -38,6 +38,8 @@ VARIABLES
     stopped,  \* the sessions a stop ended, history: never leaves
     dropped,  \* what each source's stop dropped, as the record keeps it
     owed,     \* ghost: what each source's stop dropped, taken down at the merge; no restart changes it
+    gave,     \* ghost: what the failure put back, latched at the failure; the give-back, once
+    after,    \* ghost: prompts typed after the failure; what the queue holds past the give-back
     queued,   \* what each session's queue holds
     held,     \* the person's prompts waiting for the opening
     opened,   \* the merged session's opening went out
@@ -48,7 +50,7 @@ VARIABLES
     passruns, \* ghost: summary passes started
     crashes   \* ghost: how often the server went
 
-vars == <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, queued,
+vars == <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, gave, after, queued,
           held, opened, answered, back, fresh, lives, passruns, crashes>>
 
 Ids == 1..MaxId
@@ -58,7 +60,7 @@ AtMostOne(f) == \A i \in Ids : f[i] <= 1
 
 Init ==
     /\ phase = "none" /\ open = {1} /\ arch = {} /\ src = {} /\ new = NoId /\ pass = NoId
-    /\ turn = {} /\ stopped = {} /\ dropped = Zero /\ owed = Zero /\ queued = Zero
+    /\ turn = {} /\ stopped = {} /\ dropped = Zero /\ owed = Zero /\ gave = Zero /\ after = Zero /\ queued = Zero
     /\ held = 0 /\ opened = FALSE /\ answered = FALSE /\ back = {}
     /\ fresh = {} /\ lives = 1 /\ passruns = 0 /\ crashes = 0
 
@@ -68,15 +70,17 @@ Init ==
 \* record steps, and the give-back counts stay exact.
 Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
-    /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED queued
-       ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1] /\ UNCHANGED held
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back,
+    /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED <<queued, gave, after>>
+       ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1]
+            /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1] ELSE UNCHANGED after
+            /\ UNCHANGED gave
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 TypeHeld(i) ==
     /\ i \in open /\ phase = "summarizing" /\ i = new /\ held < MaxHeld
     /\ held' = held + 1
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, queued, opened, answered, back,
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, queued, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The pass takes no prompt.
@@ -86,6 +90,7 @@ PassPrompt == UNCHANGED vars
 Merge ==
     /\ phase = "none"
     /\ phase' = "merging" /\ src' = open /\ dropped' = queued /\ owed' = queued /\ queued' = Zero
+    /\ gave' = Zero /\ after' = Zero
     /\ UNCHANGED <<open, arch, new, pass, turn, stopped, held, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
@@ -93,7 +98,7 @@ Merge ==
 MkNew ==
     /\ phase = "merging" /\ new = NoId
     /\ \E id \in Ids \ (open \cup arch) : new' = id /\ open' = open \cup {id} /\ fresh' = fresh \cup {id}
-    /\ UNCHANGED <<phase, arch, src, pass, turn, stopped, dropped, owed, queued, held, opened, answered, back,
+    /\ UNCHANGED <<phase, arch, src, pass, turn, stopped, dropped, owed, queued, held, opened, answered, back, gave, after,
                    lives, passruns, crashes>>
 
 \* A source is stopped first, then archived at once. The stop drops nothing the record has not already written down.
@@ -102,7 +107,7 @@ StopArchive(i) ==
     /\ IF Fault = "nostop" THEN UNCHANGED stopped
        ELSE stopped' = stopped \cup {i}
     /\ turn' = turn \ {i} /\ open' = open \ {i} /\ arch' = arch \cup {i}
-    /\ UNCHANGED <<phase, src, new, pass, dropped, owed, queued, held, opened, answered, back,
+    /\ UNCHANGED <<phase, src, new, pass, dropped, owed, queued, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The summary pass starts once every source is archived: one pass, on the AI's own sessions.
@@ -111,13 +116,13 @@ PassStart ==
     /\ IF Fault = "wait" THEN TRUE ELSE src \subseteq arch
     /\ \E id \in Ids \ (open \cup arch) : pass' = id /\ open' = open \cup {id} /\ turn' = turn \cup {id}
     /\ phase' = "summarizing" /\ answered' = FALSE /\ passruns' = passruns + 1
-    /\ UNCHANGED <<arch, src, new, stopped, dropped, owed, queued, held, opened, back, fresh, lives, crashes>>
+    /\ UNCHANGED <<arch, src, new, stopped, dropped, owed, queued, held, opened, back, gave, after, fresh, lives, crashes>>
 
 \* The pass answers with a summary: its turn ends.
 Answer ==
     /\ phase = "summarizing" /\ pass \in open /\ pass \in turn
     /\ turn' = turn \ {pass} /\ answered' = TRUE
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, stopped, dropped, owed, queued, held, opened, back,
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, stopped, dropped, owed, queued, held, opened, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The summary opens the merged session: the pass is archived, the opening goes out, and what waited for it
@@ -127,14 +132,14 @@ Complete ==
     /\ open' = (open \ {pass}) \cup {new} /\ arch' = arch \cup {pass} /\ turn' = (turn \ {pass}) \cup {new}
     /\ opened' = TRUE /\ queued' = [queued EXCEPT ![new] = @ + held] /\ held' = 0
     /\ phase' = "done"
-    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, back, fresh, lives, passruns, crashes>>
+    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, back, gave, after, fresh, lives, passruns, crashes>>
 
 \* The pass's session was closed before it answered, or /clear ended it: no summary, nothing comes back.
 FreshEnd ==
     /\ phase = "summarizing"
     /\ open' = open \ {pass} /\ arch' = arch \cup {pass} /\ turn' = turn \ {pass}
     /\ phase' = "done"
-    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, queued, held, opened, answered, back,
+    /\ UNCHANGED <<src, new, pass, stopped, dropped, owed, queued, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The merge fails: every archived source comes back, and what its stop dropped is queued again, exactly once.
@@ -143,15 +148,17 @@ Fail ==
     /\ open' = open \cup (src \cap arch) /\ arch' = arch \ src
     /\ queued' = [i \in Ids |-> IF i \in src THEN (IF Fault = "double" THEN queued[i] + dropped[i]
                                                                  ELSE dropped[i]) ELSE queued[i]]
+    /\ gave' = [i \in Ids |-> IF i \in src THEN dropped[i] ELSE gave[i]]
+    /\ after' = Zero
     /\ phase' = "failed"
-    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back,
+    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The person loads a source back mid-pass: it stays open, out of the merge, named in the opening.
 LoadBack(i) ==
     /\ phase \in {"merging", "summarizing"} /\ i \in src /\ i \in arch
     /\ arch' = arch \ {i} /\ open' = open \cup {i} /\ back' = back \cup {i}
-    /\ UNCHANGED <<phase, src, new, pass, turn, stopped, dropped, owed, queued, held, opened, answered,
+    /\ UNCHANGED <<phase, src, new, pass, turn, stopped, dropped, owed, queued, held, opened, answered, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* The person archives the merged session mid-pass: the merge fails instead of waiting for a load-back.
@@ -162,8 +169,10 @@ LoseNew ==
     /\ open' = (open \cup (src \cap arch)) \ {new} /\ arch' = (arch \cup {new}) \ src
     /\ queued' = [i \in Ids |-> IF i \in src THEN (IF Fault = "double" THEN queued[i] + dropped[i]
                                                                  ELSE dropped[i]) ELSE queued[i]]
+    /\ gave' = [i \in Ids |-> IF i \in src THEN dropped[i] ELSE gave[i]]
+    /\ after' = Zero
     /\ phase' = "failed"
-    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back,
+    /\ UNCHANGED <<src, new, pass, turn, stopped, dropped, owed, held, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
 \* /clear in the merged session ends the merge with no summary.
@@ -176,7 +185,7 @@ Restart ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1 /\ lives' = lives + 1
     /\ IF Fault = "forget" THEN dropped' = Zero ELSE UNCHANGED dropped
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, owed, queued, held, opened, answered, back,
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, owed, queued, held, opened, answered, back, gave, after,
                    fresh, passruns>>
 
 \* A restart with everything archived resumes the pass instead of failing.
@@ -184,7 +193,7 @@ Resume ==
     /\ phase = "merging" /\ new # NoId /\ src \subseteq arch /\ pass = NoId
     /\ \E id \in Ids \ (open \cup arch) : pass' = id /\ open' = open \cup {id} /\ turn' = turn \cup {id}
     /\ phase' = "summarizing" /\ passruns' = passruns + 1
-    /\ UNCHANGED <<arch, src, new, stopped, dropped, owed, queued, held, opened, answered, back, fresh, lives, crashes>>
+    /\ UNCHANGED <<arch, src, new, stopped, dropped, owed, queued, held, opened, answered, back, gave, after, fresh, lives, crashes>>
 
 Next ==
     \/ \E i \in Ids : Type(i) \/ TypeHeld(i) \/ StopArchive(i) \/ LoadBack(i)
@@ -198,7 +207,7 @@ TypeOK ==
     /\ open \subseteq Ids /\ arch \subseteq Ids /\ open \cap arch = {}
     /\ src \subseteq Ids /\ new \in Ids \cup {NoId} /\ pass \in Ids \cup {NoId} /\ turn \subseteq open
     /\ stopped \subseteq Ids /\ back \subseteq src
-    /\ AtMostOne(dropped) /\ AtMostOne(owed) /\ \A i \in Ids : queued[i] <= 2
+    /\ AtMostOne(dropped) /\ AtMostOne(owed) /\ AtMostOne(gave) /\ AtMostOne(after) /\ \A i \in Ids : queued[i] <= 2
     /\ held <= MaxHeld /\ opened \in BOOLEAN /\ answered \in BOOLEAN
     /\ lives >= 1 /\ passruns <= lives + 1 /\ crashes <= MaxCrashes
 
@@ -208,14 +217,14 @@ TurnStopped == arch \cap turn = {}
 \* The pass starts only once every source is archived.
 SourcesArchived == phase = "summarizing" => src \subseteq (arch \cup back)
 
-\* A failure loads every archived source back, and queues what its stop dropped again, exactly once: owed
-\* takes down what each stop dropped at the merge, and no restart changes it, so giving back twice (double) or
-\* giving back nothing after the record's copy was lost (forget) both fail here.
-FailedGivesBack == phase = "failed" => src \subseteq open /\ \A i \in src : queued[i] = owed[i]
+\* A failure loads every archived source back, and queues what its stop dropped again, exactly once. gave
+\* latches what the failure put back: it is what the merge owed (forget loses the record's copy, so the failure
+\* puts back nothing), and the queue holds it plus only what was typed after (double puts back twice).
+FailedGivesBack == phase = "failed" => src \subseteq open /\ \A i \in src : gave[i] = owed[i]
 
 \* What a session's queue holds never outruns what its stop dropped: given back once, never twice. Only the
 \* failure is held to it: while the merge runs, new prompts queue up ahead of what the record took down.
-NoDoubleQueue == phase = "failed" => \A i \in src : queued[i] <= dropped[i]
+NoDoubleQueue == phase = "failed" => \A i \in src : queued[i] = gave[i] + after[i]
 
 \* The opening goes out before any turn of the merged session, and what waited for it goes after it.
 NoTurnBeforeOpening == new \in turn => opened
