@@ -5,8 +5,8 @@
 //
 //   frame(state, layer) gives {"theme", "view"}. It is called only when the window's state (app/engine/window_state.h),
 //   the settings layer or a script changed since the last call: a still window and an animation's frames call nothing.
-//   When it fails, or the engine refuses its tree, the last good window stays drawn with one line naming the error
-//   (window.star with_error); with a layer that does not resolve, or that gives what the engine refuses, the window is
+//   When it fails, or the engine refuses its tree, the last good window stays drawn, with nothing in it that says so:
+//   the log says why; with a layer that does not resolve, or that gives what the engine refuses, the window is
 //   drawn with the last layer that did, or with v1's own settings before there was one.
 //
 //   event(state, event, layer) gives a list of actions (app/engine/window_actions.h). It is called for what an element
@@ -110,6 +110,8 @@ public:
     // Whether the last frame was the painter's, not the hand-drawn picture alone.
     bool painted() const noexcept { return painted_; }
     std::uint64_t event_calls() const noexcept { return event_calls_; }
+    // Whether the window shown is the last good one because a script failed since.
+    bool stands_in() const noexcept { return stands_in_; }
     // The lines written to stderr of what failed: one a cause, however often the window is
     // drawn while it lasts; one that was over (a frame drew) and comes back is said again.
     std::uint64_t lines_said() const noexcept { return lines_said_; }
@@ -157,6 +159,7 @@ private:
 
     std::string drawn_layer_ = "{}";   // the settings layer the painter's tree was made with, a card's too
     Good good_;                 // the last frame the game made and the engine took, with nothing hand-drawn over it
+    bool stands_in_ = false;    // the painter was given good_ again, for what failed
     bool painted_ = false;      // the last frame drawn is the window's, not the hand-drawn picture alone
     bool held_ = false;         // the Disconnected card was over the page at the last frame
     bool covered_ = false;      // a card was over the page at the last frame

@@ -11,15 +11,11 @@
 //           refuses it; aria's answer names the setting. "bea", another AI, then makes an unrelated call (bus.status):
 //           v1 gives the reason to no other AI (AGENTS.md: "never to another AI, a friend note or a broadcast").
 //
-// Expected on v2 today (2542e007f): window FAILS (render_surface_rgba sets the panel's "script error: ... - showing
-// the last good version" banner, engine.cpp UnifiedWindowEngine::render_surface_rgba); server-applier passes;
-// server-other-ai FAILS (handle_rpc attaches "starlark_error" to every caller's reply, engine.cpp
-// attach_starlark_error).
-//
 // No sockets or network; the tree copy and state live under the system temp directory and are removed.
 // Usage: row32_window_parity_test [repo-root] [fixture-dir]
 
 #include "app/engine/engine.h"
+#include "app/sync/sync.h"
 #include "../common/v1_check.h"
 
 #include <cstdint>
@@ -151,10 +147,23 @@ int main(int argc, char** argv) {
             cfg.repo_root = root.string();
             cfg.viewport_w = 320;
             cfg.viewport_h = 200;
+            // The view asks the window's sync for what it shows: a server of its own, over the same scripts.
+            fs::create_directories(scratch / (id + "-window-state"), ec);
+            ae::EngineConfig scfg;
+            scfg.repo_root = root.string();
+            scfg.state_dir = (scratch / (id + "-window-state")).string();
+            ae::UnifiedServerEngine srv(scfg);
+            SETUP(srv.open().ok(), id + "/window: the server engine did not open");
+            nexus::app::sync::MemoryChannelPair link;
+            SETUP(srv.start_sync_channel(link.server_side()).ok(), id + "/window: no sync channel");
             ae::UnifiedWindowEngine win(cfg);
             std::string why;
             std::vector<std::uint8_t> good, after;
-            SETUP(win.open(nullptr).ok(), id + "/window: the window engine did not open");
+            SETUP(win.open(&link.window_side()).ok(), id + "/window: the window engine did not open");
+            for (int i = 0; i < 8; ++i) {
+                srv.pump_sync();
+                (void)win.tick_window_sync();
+            }
             if (!win.render_surface_rgba("scripts/views/fleet_app.star", "build_fleet_surface", "", 1, 320, 200, good).ok()) {
                 why = "the good frame did not render";
             } else if (!active_diagnostics(win).empty()) {
@@ -171,6 +180,8 @@ int main(int argc, char** argv) {
             if (why.empty() && !has(win.starlark_last_error(), named))
                 why = "the reason kept for the applier does not name " + named + ": " + win.starlark_last_error();
             verdict(id + "/window", why.empty(), why);
+            srv.stop_sync_channel();
+            srv.close();
         }
 
         // --- server: the applier gets the reason, another AI does not ---

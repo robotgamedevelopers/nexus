@@ -642,6 +642,9 @@ public:
     // Asked each time a prompt opens a turn: the person's, another AI's, or a wake (v1 gives them on wakes too,
     // src/server/supervisor.cpp:2414). Never on a slash command, on a turn nothing is written for, or on a line that waits.
     void set_turn_rider(TurnRiderFn fn) { turn_rider_ = std::move(fn); }
+    // Called with an AI's name and each edit of a script that its harness's own tool has done (file_edit.h).
+    using ScriptEditedFn = std::function<void(const std::string& ai, const FileEdit&)>;
+    void set_script_edited(ScriptEditedFn fn) { script_edited_ = std::move(fn); }
 
     using ReplaysOpeningGive = std::function<bool(std::uint64_t attempt, bool unwritten)>;
     static Status open(store::Store& store, ProcessHost& host, std::string server_guid, std::string server_home,
@@ -1842,6 +1845,7 @@ private:
     std::uint64_t image_jobs_ = 0;
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // what a picture job's answer checks first
     TurnRiderFn turn_rider_;
+    ScriptEditedFn script_edited_;
     DriverLog driver_log_;
     FailureWords failure_words_;
     HarnessUpdaterEngine updater_;

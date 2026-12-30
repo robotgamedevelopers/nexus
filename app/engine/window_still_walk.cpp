@@ -51,8 +51,7 @@ int main(int argc, char** argv) {
     fs::create_directories(root / "scripts" / "views");
     std::ofstream(root / "scripts" / "views" / "window.star", std::ios::binary | std::ios::trunc)
         << "def frame(state, layer = {}):\n    return {\"theme\": {}, \"view\": {\"key\": str(layer[\"n\"])}}\n"
-           "def event(state, event, layer = {}):\n    return []\n"
-           "def with_error(view, error, layer = {}):\n    return view\n";
+           "def event(state, event, layer = {}):\n    return []\n";
     starlark::CapabilityHost capabilities;
     starlark::StarlarkHost game{capabilities};
     if (!game.load_game_tree(root.string()).ok) return 3;
