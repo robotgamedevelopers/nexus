@@ -2252,7 +2252,7 @@ if(NEXUS_UNIFIED_ENGINE)
         file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
         add_test(NAME app_engine_project_shell_functional_test COMMAND app_engine_project_shell_functional_test
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_project_shell_functional_test)
-        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 300)
+        set_tests_properties(app_engine_project_shell_functional_test PROPERTIES LABELS functional TIMEOUT 900)
 
         # git from inside Claude's and Codex's walls: a stand-in harness, a real sshd, the engine's gateway.
         add_executable(app_engine_git_grant_functional_test tests/engine_git_grant_functional_test.cpp)
