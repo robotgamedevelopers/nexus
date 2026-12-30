@@ -1674,6 +1674,10 @@ UiAction WindowShell::click(float px, float py, double now_sec, bool extend_sele
     if (const auto tab_action = click_native_tab(px, py, now_sec); tab_action.kind != UiActionKind::None) {
         return tab_action;
     }
+    if (const TabState* tab = tabs_.active_tab(); tab != nullptr && !extend_selection) {
+        // A press anywhere takes the prompt's selection off, leaving its caret (v1.0.80 src/view.cpp routePromptPointer).
+        if (const auto draft = drafts_.find(tab->session_id); draft != drafts_.end()) draft->second.selection_anchor = draft->second.caret;
+    }
     UiAction act = renderer_.handle_pointer_click(px, py, lock_);
     if (act.kind == UiActionKind::JumpToTranscriptLatest) {
         const TabState* tab = tabs_.find_tab(tabs_.active_tab_id());

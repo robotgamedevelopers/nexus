@@ -393,6 +393,24 @@ void run(const char* repo_root) {
         require(p.press(kBackspace, kCommand) == discard && draft().held_text.empty() && draft().text.empty(), "cleared");
         require(p.press(kBackspace, kCommand) == silent, "silent with nothing to clear");
 
+        // A press in the conversation takes the prompt's selection off: the next letter goes in after the text.
+        p.type("hello world");
+        p.press('a', kCommand);
+        desk.render_once();
+        require(draft().selection_anchor != draft().caret, "all of it selected");
+        for (const auto kind : {ci::InputKind::pointer_down, ci::InputKind::pointer_up}) {
+            ci::Input press;
+            press.kind = kind;
+            press.x = 500.0f;
+            press.y = 300.0f;
+            desk.window().route_input(press);
+        }
+        desk.render_once();
+        require(draft().text == "hello world" && draft().selection_anchor == draft().caret, "a press takes the selection off");
+        p.type("X");
+        require(draft().text == "hello worldX", ("and the letter goes after it: " + draft().text).c_str());
+        require(p.press(kBackspace, kCommand) == discard, "cleared again");
+
         // A window closed with text held and a draft typed.
         p.type("held over");
         p.press(kEnter);
