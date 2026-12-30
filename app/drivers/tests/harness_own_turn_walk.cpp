@@ -190,10 +190,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "step %s failed\n", op ? op : "?");
             return 1;
         }
-        // The stopped driver has ended, and the harness with it. What waited opens on a fresh one, once that has booted.
-        if (driver > 0 && r.mgr->driver_pid("s") != driver) {
+        // What the person sent opens on a fresh driver, once that has booted.
+        const auto now_driver = r.mgr->driver_pid("s");
+        if (now_driver != driver) {
             for (int i = 0; i < 12 && r.snap().open_turn == 0 && !r.snap().queue.empty() && !r.snap().stopped_by_person; ++i)
                 good = good && r.poll();
+            if (r.mgr->driver_pid("s") != now_driver) {
+                std::fprintf(stderr, "the fresh driver was not the one the prompt opened on\n");
+                return 1;
+            }
+        }
+        // The stopped one has ended, and the harness with it.
+        if (driver > 0 && now_driver != driver) {
             run = Run::None;
             begun = r.starts.size() - (r.snap().open_turn != 0 ? 1 : 0);
             std::string given;
