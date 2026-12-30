@@ -144,6 +144,19 @@ void directory_cases(const std::string& dir) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row70_reload_gate");
+    // The renderer update library gate is not v1s (row 4.18).
+    v1p::expected_fail({
+        {"reload/team-validation-off", "the renderer update library gate is not v1s"},
+        {"reload/team-no-verified-hash", "the renderer update library gate is not v1s"},
+        {"reload/team-file-swapped-inode", "the renderer update library gate is not v1s"},
+        {"reload/team-file-edited-ctime", "the renderer update library gate is not v1s"},
+        {"reload/team-mapped-other-module", "the renderer update library gate is not v1s"},
+        {"reload/team-mapped-hash-unavailable", "the renderer update library gate is not v1s"},
+        {"reload/team-all-checks-pass", "the renderer update library gate is not v1s"},
+        {"reload/local-no-team", "the renderer update library gate is not v1s"},
+        {"reload/local-file-swapped-inode", "the renderer update library gate is not v1s"},
+        {"code-directory", "the renderer update library gate is not v1s"},
+    });
     SETUP(argc == 2, std::string("usage: ") + argv[0] + " <tests/fixtures/v1-parity/row-70>");
     reload_cases(argv[1]);
     directory_cases(argv[1]);
