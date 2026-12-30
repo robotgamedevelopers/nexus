@@ -82,6 +82,7 @@ STOPS = {"no-definition": "NO DEFINITION", "no-server-config": "NO SERVER CONFIG
          "not-read": "does not read, so", "no-program": "names no program for", "sign-in-again": "SIGN IN AGAIN",
          "starts-afresh": "starts afresh, given a summary", "start-afresh": "start afresh, given a summary"}
 GIB = 1 << 30
+FULL = (errno.ENOSPC, errno.EDQUOT, errno.EFBIG)  # of the disk
 
 
 class Stop(Exception):
@@ -1044,6 +1045,11 @@ class Run:
         at, kept, now = self.item(), self.path("login-item.plist"), self.s["login_item"]
         had = now["v1"]
         whole = bool(had) and there(kept)
+
+        def still(e):
+            return e if e.errno in FULL else Stop(
+                "the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type `back` "
+                "again, which then brings v1 up" % (at, e))
         try:
             gone(at + ".new")
             if whole:
@@ -1051,14 +1057,16 @@ class Run:
             else:
                 if had:
                     say("  v1's login item is not in %s any more, and v2's is removed: open nexus by hand after a login" % self.work)
-            if whole or there(at):
-                now.update(phase="returning", whole=whole)
-                self.save()
-                os.replace(*((at + ".new", at) if whole else (at, at + ".new")))
-                now["phase"] = "saved"
         except OSError as e:
-            raise Stop("the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type "
-                       "`back` again, which then brings v1 up" % (at, e))
+            raise still(e)
+        if whole or there(at):
+            now.update(phase="returning", whole=whole)
+            self.save()  # a fault of the notes is no fault of the item: it is said as everywhere
+            try:
+                os.replace(*((at + ".new", at) if whole else (at, at + ".new")))
+            except OSError as e:
+                raise still(e)
+            now["phase"] = "saved"
         self.item_done()
         gone(at + ".new")
 
@@ -2740,7 +2748,7 @@ def main():
     except (Exception, KeyboardInterrupt) as e:
         if isinstance(e, KeyboardInterrupt):
             e = "interrupted. What was done is noted: run this again, and it goes on"
-        elif isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT, errno.EFBIG):
+        elif isinstance(e, OSError) and e.errno in FULL:
             e = "the disk is full (%s): free some room, and run this again" % e
         elif not isinstance(e, Stop):
             if a.verb.startswith("rehearse"):
