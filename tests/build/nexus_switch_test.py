@@ -703,13 +703,14 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
         def secret_names():
             """The secrets v1's credentials.json names: one the import would lose, or a store that does not open, stops it with v1 up; one
             v1 has not either is only said."""
-            names, key = root / "v1/nexus-config/credentials.json", root / "home/.config/nova-secrets/nexus-server.key"
+            names = root / "v1/nexus-config/credentials.json"
             as_it_was = names.read_bytes() if names.exists() else None
             names.write_text(json.dumps({"logins": {"team": {"account": "team", "secret": "LOST_TOKEN"}}, "default": {"github": "team"}}))
             names.chmod(0o600)
             store = root / "home/.config/nova-secrets"
-            seats = sorted(p for p in store.glob("*.key") if p.name != "recovery.key") if store.is_dir() else []
-            assert seats, "the made-up login has no store"
+            subprocess.run([root / "bin/app_engine_import_accept", "fixture", root / "made"], check=True, stdout=subprocess.DEVNULL)
+            shutil.copytree(root / "made-home/.config/nova-secrets", store)
+            seats = sorted(p for p in store.glob("*.key") if p.name != "recovery.key")
             good = seats[0].read_text()
             seats[0].write_text(good.replace("AGE-SECRET-KEY-", "AGE-NO-KEY-"))
             result = switch("go")
@@ -733,6 +734,7 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                 names.unlink()
             else:
                 names.write_bytes(as_it_was)
+            shutil.rmtree(store)
             print("ok   the secrets credentials.json names: looked for before v1 is ended", flush=True)
 
         def rename_refused():
