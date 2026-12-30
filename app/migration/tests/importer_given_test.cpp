@@ -146,11 +146,11 @@ void stopped() {
     check(r.notices("cairns").find("read") == std::string::npos &&      // nexus_cairn reads them beside the AI's own
               r.notices("services").find("nothing in v2 starts services yet") != std::string::npos,
           "what nothing in v2 uses yet is named");
-    check(r.notices("tool_grants").find("give nothing yet: birch reserve.set") != std::string::npos &&
+    check(r.notices("tool_grants").find("give nothing in v2 yet: birch reserve.set") != std::string::npos &&
               r.notices("tool_grants").find("registry.machine.set") == std::string::npos,
           "so is a power v2 does not ask the grants for: " + r.notices("tool_grants"));
-    check(r.notices("fleet_config").find("do not read it yet") != std::string::npos &&
-              r.notices("reserve").find("does not use that pool yet") != std::string::npos &&
+    check(r.notices("fleet_config").find("does not work in v2 yet") != std::string::npos &&
+              r.notices("reserve").find("slots, 8, is carried, but nexus_reserve does not work in v2 yet: it refuses every call") != std::string::npos &&
               r.notices("dashboards").find("`asked-every` is carried") != std::string::npos &&
               r.notices("credential_names").empty(),
           "and what else is carried for later");

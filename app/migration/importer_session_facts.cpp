@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <map>
-#include <set>
 
 namespace nexus::app::migration {
 
@@ -36,7 +35,7 @@ public:
         notices_.clear();
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
-        std::size_t names = 0, archived = 0, automatic = 0, clean = 0;
+        std::size_t archived = 0;
         for (const auto& [id, s] : store.sessions) {
             V1SessionInfo i = s.info;
             // The one line v1 still shows of what a /clear put away: an archived session with no name is listed by its first prompt,
@@ -51,10 +50,7 @@ public:
             const bool goal_turn = s.driver.goal_turn && !s.driver.continuation_prompt.empty();
             const bool named = !i.harness_name.empty() || !i.prompt_name.empty();
             if (i.goal.empty() && !goal_turn && !named && i.archived_ms == 0 && !i.auto_account && !i.clean) continue;
-            names += named ? 1 : 0;
             archived += i.archived_ms != 0 ? 1 : 0;
-            automatic += i.auto_account ? 1 : 0;
-            clean += i.clean ? 1 : 0;
             store::AdditiveRecordBuilder rec(kSchema);
             rec.add_str(i.goal).add_u64(i.goal_next_ms).add_u64(goal_turn ? 1 : 0);
             rec.add_str(goal_turn ? s.driver.continuation_prompt : std::string());
@@ -62,12 +58,11 @@ public:
             rec.add_u64(i.auto_account ? 1 : 0).add_u64(i.clean ? 1 : 0);
             put(kV1SessionFactsKind, std::to_string(id), rec);
         }
-        if (names + archived + automatic + clean != 0) {
-            notices_.push_back("v2 has nothing yet that reads these; they are kept in its store as " +
-                               std::string(kV1SessionFactsKind) + ": the harness's or first prompt's name of " +
-                               std::to_string(names) + ", when " + std::to_string(archived) +
-                               " were archived, the automatic account of " + std::to_string(automatic) +
-                               ", the clean mark of " + std::to_string(clean));
+        // The names, the automatic account and the kinds of friend notes that are off are read by v2 (app/sync/prompt_outbox.cpp,
+        // importer_sessions.cpp account_pinned and muted_).
+        if (archived != 0) {
+            notices_.push_back("when " + std::to_string(archived) + (archived == 1 ? " archived session was" : " archived sessions were") +
+                               " put away is kept, and v2 does not show it");
         }
         const std::string head = "nexus:notify:";
         std::map<std::string, std::vector<std::string>> off;
@@ -78,20 +73,11 @@ public:
                 off[it->first.substr(head.size(), colon - head.size())].push_back(it->first.substr(colon + 1));
             }
         }
-        std::set<std::string> which;
         for (const auto& [ai, kinds] : off) {
-            which.insert(kinds.begin(), kinds.end());
             store::AdditiveRecordBuilder rec(kSchema);
             rec.add_u64(kinds.size());
             for (const std::string& k : kinds) rec.add_str(k);
             put(kV1NotesOffKind, ai, rec);
-        }
-        if (!off.empty()) {
-            std::string names;
-            for (const std::string& k : which) names += (names.empty() ? "" : ", ") + k;
-            notices_.push_back(std::to_string(off.size()) + (off.size() == 1 ? " AI has" : " AIs have") +
-                               " turned off kinds of friend notes (" + names + "): v2 has no such setting yet and gives them; kept in its "
-                               "store as " + std::string(kV1NotesOffKind));
         }
         return Status::Ok();
     }

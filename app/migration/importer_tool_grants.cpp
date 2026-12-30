@@ -80,7 +80,9 @@ public:
             if (!(words >> ai) || ai[0] == '#') continue;
             ++tally_.count;
             good = good && words >> power && !(words >> more) && grant_name(ai) && grant_name(power);
-            if (power.compare(0, 9, "registry.") != 0 && power.compare(0, 7, "config.") != 0) {
+            // What v2 asks for (app/broker/registry_tool.cpp, ssh_github.cpp): reserve.set too, of a tool that refuses every call.
+            if (power.compare(0, 9, "registry.") != 0 && power.compare(0, 7, "config.") != 0 && power != "fleet.run" && power != "secrets.exec" &&
+                power.compare(0, 18, "secrets.exec-name.") != 0) {
                 unasked += (unasked.empty() ? "" : ", ") + ai + " " + power;
             }
         }
@@ -88,8 +90,7 @@ public:
             notices_.push_back("a line of tool-grants is not \"<AI> <power>\": the file is carried as it is, and grants nothing in "
                                "v2 as it did in v1");
         } else if (!unasked.empty()) {
-            notices_.push_back("v2 looks into tool-grants for the registry's and the configuration's powers only, so far; these "
-                               "are carried, and give nothing yet: " + unasked);
+            notices_.push_back("these powers of tool-grants are carried, and give nothing in v2 yet: " + unasked);
         }
         return carried_ ? v2.write_file(kFile, text_) : Status::Ok();
     }

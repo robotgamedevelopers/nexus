@@ -310,8 +310,6 @@ private:
         if (const Status st = take(client, "text-scale.txt", good, parse); !st.ok()) return st;
         if (!good) return Status::Ok();
         scale_ = steps;
-        notices_.push_back("the text size is carried as text-scale.txt (" + steps + " steps of 0.1 from 1), which v2's window "
-                           "does not read before #2424");
         return Status::Ok();
     }
 
