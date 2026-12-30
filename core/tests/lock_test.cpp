@@ -49,8 +49,10 @@ void holds_and_refuses() {
     CHECK(fs::exists("work/lock"));  // never deleted
     CHECK_OK(Lock::try_acquire("work/lock", b));
     CHECK(b.held());
-    b.release();
-    a.release();  // twice is nothing
+    CHECK_OK(b.try_release());
+    CHECK_OK(read_file("work/lock", 64, holder));
+    CHECK(holder.empty());  // nobody's
+    CHECK_OK(a.try_release());  // twice is nothing
 }
 
 // The holder dies: the OS closes its descriptor, and the lock is free at once.
