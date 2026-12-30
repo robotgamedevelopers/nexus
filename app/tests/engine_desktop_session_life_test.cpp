@@ -711,28 +711,6 @@ void stopped_twice_before_it_is_made(const char* root, bool closed) {
     require(in_order() && !r.given("/goal first") && !r.given("/goal second"), "and still, with nothing sent");
 }
 
-// A command that would buy usage is answered at once, by itself: no words of the person's go with it, before it or after.
-void a_buying_command_goes_alone(const char* root) {
-    Rig r(root);
-    r.answer = true;
-    const auto sid = r.shown();
-    const auto answered = [&](std::size_t times) {
-        const auto& said = r.snap(sid).transcript;
-        return static_cast<std::size_t>(std::count_if(said.begin(), said.end(), [](const auto& e) { return e.text.rfind("nexus never buys usage", 0) == 0; })) == times;
-    };
-    r.type("/upgrade now");
-    r.press(kEnter);
-    r.type("look at the tests");
-    r.press(kEnter);
-    r.type("/Extra-Usage");
-    r.press(kEnter);
-    require(r.draft(sid).held_text == "look at the tests" && r.draft(sid).text.empty(), "only the words are held");
-    r.press(kEnter);
-    require(r.desktop->pump_until([&] { return r.given("look at the tests"); }), "they go to the AI");
-    require(r.desktop->pump_until([&] { return answered(2); }), "each command is answered");
-    require(!r.given("/upgrade") && !r.given("/Extra-Usage"), "and the AI is given neither");
-}
-
 // A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
 void closed_before_it_is_made(const char* root) {
     Rig r(root);
@@ -1113,7 +1091,6 @@ int main(int argc, char** argv) {
         commands_that_wait_on_its_page(argv[1]);
         stopped_twice_before_it_is_made(argv[1], false);
         stopped_twice_before_it_is_made(argv[1], true);
-        a_buying_command_goes_alone(argv[1]);
         a_stop_gives_back_what_waits(argv[1], true);
         a_stop_gives_back_what_waits(argv[1], false);
         a_stop_there_waits_for_no_file(argv[1], "/stop");

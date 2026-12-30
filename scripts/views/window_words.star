@@ -72,10 +72,6 @@ REMOVED_COMMANDS = {
     "/login": "Use /account <email>.",
 }
 
-# What would buy usage or change a plan, in any case, whatever follows: the server answers that nexus does neither
-# (workspace.star). In sync with DriverSessionManager::submit_user_command.
-PURCHASE_COMMANDS = ["/upgrade", "/extra-usage", "/buy", "/billing", "/subscribe", "/purchase", "/top-up", "/topup"]
-
 # What is wrong with the words after a window command; never that it was a command.
 COMMAND_PROBLEMS = {
     "/quiet": "/quiet takes nothing after it: /quiet mutes sounds and /loud turns them back on.",
