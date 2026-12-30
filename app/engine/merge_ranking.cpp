@@ -8,9 +8,13 @@
 namespace nexus::app::engine::merge {
 namespace {
 
-const Ranking kClaudeRanking{{"*haiku*", "*sonnet*", "*opus*", "*fable*"}, {"low", "medium", "high", "xhigh", "max"}, {"[1m]"}};
-const Ranking kCodexRanking{{"gpt-5*-mini*", "gpt-5*"}, {"minimal", "low", "medium", "high", "xhigh"}};
-const Ranking kGrokRanking{{"grok-4*-fast*", "grok-4*"}, {"low", "medium", "high", "xhigh"}};
+const Ranking kClaudeRanking{{"*haiku*", "*sonnet*", "*opus*", "*fable*"},
+                                {"low", "medium", "high", "xhigh", "max"},
+                                {"[1m]"},
+                                {},
+                                {}};
+const Ranking kCodexRanking{{"gpt-5*-mini*", "gpt-5*"}, {"minimal", "low", "medium", "high", "xhigh"}, {}, {}, {}};
+const Ranking kGrokRanking{{"grok-4*-fast*", "grok-4*"}, {"low", "medium", "high", "xhigh"}, {}, {}, {}};
 
 bool isDefault(std::string_view model) { return model.empty() || model == "default"; }
 

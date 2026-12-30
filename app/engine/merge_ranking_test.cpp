@@ -21,7 +21,11 @@ int failures = 0;
     } while (0)
 
 void highest_setting_and_its_refusal() {
-    const merge::Ranking claude{{"*haiku*", "*sonnet*", "*opus*", "*fable*"}, {"low", "medium", "high", "xhigh", "max"}, {"[1m]"}};
+    const merge::Ranking claude{{"*haiku*", "*sonnet*", "*opus*", "*fable*"},
+                                  {"low", "medium", "high", "xhigh", "max"},
+                                  {"[1m]"},
+                                  {},
+                                  {}};
     auto c = merge::highest("claude", claude, {{"r.1", "sonnet", "max"}, {"r.2", "claude-opus-5-5", "low"}});
     CHECK(c.ok && c.model == "claude-opus-5-5" && c.effort == "max");
     c = merge::highest("claude", claude, {{"r.1", "", ""}, {"r.2", "default", ""}});
@@ -78,7 +82,7 @@ void highest_setting_and_its_refusal() {
     c = merge::highest("claude", claude, {{"r.1", "opus", "ultra"}});
     CHECK(!c.ok && c.why.find("ultra") != std::string::npos);
     // Codex: no catch-all, so a model nobody ranked refuses; versions within a family; a mini below the full model.
-    const merge::Ranking codex{{"gpt-5*-mini*", "gpt-5*"}, {"minimal", "low", "medium", "high", "xhigh"}};
+    const merge::Ranking codex{{"gpt-5*-mini*", "gpt-5*"}, {"minimal", "low", "medium", "high", "xhigh"}, {}, {}, {}};
     c = merge::highest("codex", codex, {{"r.1", "gpt-5.1", "low"}, {"r.2", "gpt-5.4", "low"}});
     CHECK(c.ok && c.model == "gpt-5.4");
     c = merge::highest("codex", codex, {{"r.1", "gpt-5.5-mini", "xhigh"}, {"r.2", "gpt-5.4", "low"}});

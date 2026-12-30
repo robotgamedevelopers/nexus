@@ -165,7 +165,7 @@ drivers::Status UnifiedServerEngine::fail_merge_record(const StoredMerge& stored
         const auto* snap = drivers_->session(sid);
         if (snap == nullptr || !snap->closed) continue;
         const auto restored = bus_->restore_session(source.id, record.ai);
-        if (!restored.is_ok()) return drivers::Status::failed(restored.message);
+        if (!restored.ok) return drivers::Status::failed(restored.message);
         if (const auto back = drivers_->take_back_session(sid); !back.is_ok()) return back;
         if (!source.dropped.empty()) {
             // Already there from a cut-short pass: retried settling must not queue them twice.
@@ -673,3 +673,5 @@ drivers::Status UnifiedServerEngine::settle_merges() {
     }
     return drivers::Status::ok();
 }
+
+}  // namespace nexus::app::engine::merge

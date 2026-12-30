@@ -153,6 +153,8 @@ std::string leftNote(std::size_t dropped) {
            " of the merged transcript were left out to fit; old tool output first.]\n";
 }
 
+}  // namespace
+
 std::string within(const std::vector<Line>& lines, std::size_t budget, std::size_t* left) {
     std::vector<std::string> rendered;
     std::vector<std::string> days;
