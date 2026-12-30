@@ -157,6 +157,7 @@ struct Rig {
         cfg.ssh_home_override = (base / "home").string();
         cfg.wall_exec_bin = (bin / "nexus-wall-exec").string();
         cfg.driver_process_host_override = &codex;
+        cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
         cfg.fleet_registry_runner_override = std::make_shared<Registry>();
         cfg.walled_process_backend_override = backend;
         cfg.seat_wall_builder_override = &wall;
