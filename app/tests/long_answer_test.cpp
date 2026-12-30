@@ -127,12 +127,36 @@ void test_an_errors_words_and_the_exit_line_are_shown() {
     const std::string failed = w.give("nexus_github", "Exit 1\n" + body + "gh: the pull request is closed\n", true);
     CHECK(failed.rfind("Exit 1\nrow 0\n", 0) == 0);
     CHECK(ends_with(failed, std::string(kGeneral) + "]\n[nexus_github: the output's last lines]\nrow 19993\nrow 19994\nrow 19995\n"
-                            "row 19996\nrow 19997\nrow 19998\nrow 19999\ngh: the pull request is closed\n"));
+                            "row 19996\nrow 19997\nrow 19998\nrow 19999\ngh: the pull request is closed"));
     // nexus_secrets exec says how the command ended on its last line.
     CHECK(ends_with(w.give("nexus_secrets", body + "SECRETS EXEC EXIT 0"), std::string(kGeneral) + "]\nSECRETS EXEC EXIT 0"));
     CHECK(ends_with(w.give("nexus_ssh", "Exit 0\n" + body), std::string(kGeneral) + "]"));
     // One long line has an end too.
     CHECK(ends_with(w.give("nexus_ssh", std::string(200000, 'a') + "why", true), std::string(1021, 'a') + "why"));
+}
+
+// The newlines after an error's words are not its end: they are not shown again, and never pass the limit.
+void test_an_error_with_many_newlines_after_it() {
+    Work w("newlines");
+    const std::string blank(70000, '\n'), label = "[nexus_ssh: the output's last lines]\n";
+    std::string rows;
+    while (rows.size() < 9000) rows += "a row\n";
+    for (const bool written : {true, false}) {
+        const auto give = [&](const std::string& text) {
+            return shown(fit_long_answer(response(text, true), "nexus_ssh", written ? &w.files : nullptr, "the AI was stopped"), true);
+        };
+        // The start holds all of it.
+        const std::string brief = give("failed" + blank);
+        CHECK(brief.rfind("failed\n", 0) == 0 && brief.find(label) == std::string::npos);
+        CHECK(ends_with(brief, std::string(kGeneral) + "]"));
+        CHECK(brief.size() < (written ? std::size_t{10000} : kLongAnswerBytes + 1));
+        // The start does not reach it.
+        const std::string late = give(rows + (written ? "" : std::string(60000, 'b') + "\n") + "why it failed" + blank);
+        CHECK(ends_with(late, "\nwhy it failed") && late.find(label) != std::string::npos);
+        CHECK(late.size() < (written ? std::size_t{10000} : kLongAnswerBytes + 1));
+        const std::string none = give(blank);
+        CHECK(none.size() <= kLongAnswerBytes && ends_with(none, std::string(kGeneral) + "]"));
+    }
 }
 
 void test_the_newest_are_kept_and_a_folder_taken_is_made_again() {
@@ -184,6 +208,7 @@ int main() {
     test_a_long_one_is_its_start_and_a_file_with_the_whole();
     test_a_letter_is_never_cut();
     test_an_errors_words_and_the_exit_line_are_shown();
+    test_an_error_with_many_newlines_after_it();
     test_the_newest_are_kept_and_a_folder_taken_is_made_again();
     test_a_file_that_cannot_be_written_is_said();
 #endif

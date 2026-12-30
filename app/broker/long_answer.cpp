@@ -58,21 +58,25 @@ std::string not_kept_note(std::string_view tool, std::size_t full, const std::st
            why + ". " + hint(tool) + "]";
 }
 
-// Where the end that is shown too begins; text.size() when none is.
-std::size_t end_from(std::string_view text, std::string_view tool, bool failed) {
-    std::size_t end = text.size();
-    while (end > 0 && text[end - 1] == '\n') --end;
-    if (end == 0) return text.size();
-    std::size_t from = end;
+// The end that is shown too, [from, to) of the text, without its last newlines; empty when none is.
+struct End {
+    std::size_t from = 0, to = 0;
+};
+
+End end_of(std::string_view text, std::string_view tool, bool failed) {
+    std::size_t to = text.size();
+    while (to > 0 && text[to - 1] == '\n') --to;
+    if (to == 0) return {};
+    std::size_t from = to;
     for (std::size_t lines = 0; from > 0 && lines < (failed ? kLastLines : 1u); ++lines) {
         const std::size_t nl = text.rfind('\n', from - 1);
         from = nl == std::string_view::npos ? 0 : nl;
     }
     if (from > 0) ++from;
-    if (!failed && (tool != "nexus_secrets" || text.substr(from, kExecExit.size()) != kExecExit)) return text.size();
-    if (end - from > kLastBytes) from = end - kLastBytes;
-    while (inside_a_letter(text, from)) ++from;
-    return from;
+    if (!failed && (tool != "nexus_secrets" || text.substr(from, kExecExit.size()) != kExecExit)) return {};
+    if (to - from > kLastBytes) from = to - kLastBytes;
+    while (from < to && inside_a_letter(text, from)) ++from;
+    return {from, to};
 }
 
 }  // namespace
@@ -157,19 +161,19 @@ std::string fit_long_answer(std::string response, std::string_view tool, LongAns
     if (files != nullptr) kept = files->write(tool, text, path, why);
     else why = why_none;
 
-    std::size_t from = end_from(text, tool, failed);
+    End end = end_of(text, tool, failed);
     const std::string label =
-        from == text.size() ? "" : failed ? "\n[" + std::string(tool) + ": the output's last lines]\n" : "\n";
-    const std::size_t after = label.size() + (text.size() - from);
+        end.from == end.to ? "" : failed ? "\n[" + std::string(tool) + ": the output's last lines]\n" : "\n";
+    const std::size_t after = label.size() + (end.to - end.from);
     const std::string gone = kept ? std::string() : not_kept_note(tool, text.size(), why);
     const std::size_t note = (kept ? kept_note(tool, text.size(), 0, path).size() + 16u : gone.size()) + after;
     std::size_t room = note < kLongAnswerBytes ? kLongAnswerBytes - note : 0;
     if (kept) room = std::min(room, kLongAnswerHeadBytes);
     const std::string_view head = prefix(text, room);
-    from = std::max(from, head.size());
+    end.from = std::max(end.from, head.size());  // nothing twice
     std::string shown(head);
     shown += kept ? kept_note(tool, text.size(), head.size(), path) : gone;
-    if (!label.empty()) shown.append(label).append(text, from, std::string::npos);
+    if (end.from < end.to) shown.append(label).append(text, end.from, end.to - end.from);
     part->string_val = std::move(shown);
     return dump_json(doc);
 }
