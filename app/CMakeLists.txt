@@ -2718,6 +2718,18 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY ShownIsOpen NODEADLOCK)
             engine_tlc(app_engine_tlc_session_life_asis EngineSessionLife witnesses/WEngineSessionLifeAsIs.cfg
                        invariant PROPERTY ArchivedIsStill NODEADLOCK)
+
+            # /merge and /close all's durable record (engine/merge_close_all.cpp): every session stopped first and
+            # archived at once; a restart resumes the pass or fails the merge, giving back exactly once.
+            engine_tlc(app_engine_tlc_merge EngineMerge EngineMerge.cfg pass NODEADLOCK)
+            engine_tlc(app_engine_tlc_merge_nostop EngineMerge witnesses/WEngineMergeNoStop.cfg
+                       invariant PROPERTY TurnStopped NODEADLOCK)
+            engine_tlc(app_engine_tlc_merge_wait EngineMerge witnesses/WEngineMergeWait.cfg
+                       invariant PROPERTY SourcesArchived NODEADLOCK)
+            engine_tlc(app_engine_tlc_merge_forget EngineMerge witnesses/WEngineMergeForget.cfg
+                       invariant PROPERTY FailedGivesBack NODEADLOCK)
+            engine_tlc(app_engine_tlc_merge_double EngineMerge witnesses/WEngineMergeDouble.cfg
+                       invariant PROPERTY NoDoubleQueue NODEADLOCK)
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_session_life_trace_${seed} EngineSessionLifeTrace EngineSessionLifeTrace.cfg pass
                            WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED ${seed} STEPS 60)
