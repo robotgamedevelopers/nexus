@@ -14,7 +14,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -261,17 +260,15 @@ void restart_keeps_the_merge(const char* root) {
     r.type("/merge");
     require(r.desktop->pump_until([&] { return r.open_sessions().size() == 1; }), "merged");
     const auto merged = r.shown();
+    // The merge is done; its session's turn is over before the restart, so what a restart tells an open turn
+    // (the RETURNED re-entry, the stock restart behavior) is not mistaken for the merge sending again.
+    r.act(sync::kCmdSessionStop, merged);
+    require(r.snap(merged).open_turn == 0, "the merged session's turn is over before the restart");
     const auto prompts_before = r.prompts.size();
-    std::fprintf(stderr, "merge-debug: before reopen prompts=%zu open_turn=%llu\n", r.prompts.size(),
-                 (unsigned long long)r.snap(merged).open_turn);
     r.reopen();
     require(r.shown() == merged && r.open_sessions().size() == 1, "the merged session is still the one");
     require(!r.is_open(first) && !r.is_open(second), "the sources stay archived over a restart");
     require(r.desktop->pump_until([&] { return r.listed().size() == 3; }), "sources and pass still listed");
-    std::fprintf(stderr, "merge-debug: after reopen prompts=%zu open_turn=%llu\n", r.prompts.size(),
-                 (unsigned long long)r.snap(merged).open_turn);
-    for (std::size_t i = prompts_before; i < r.prompts.size(); ++i)
-        std::fprintf(stderr, "merge-debug: extra prompt: %.300s\n", r.prompts[i].c_str());
     require(r.prompts.size() == prompts_before, "nothing is sent again");
     r.answer = true;
     r.type("again");
