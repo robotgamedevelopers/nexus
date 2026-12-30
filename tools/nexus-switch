@@ -887,10 +887,13 @@ class Run:
     #   pending    v1's, or v2's            v1's                 -> replaced: the rename was made           take_item, settle
     #                                                            -> saved: it was not (a cut)               settle
     #   replaced   v2's, or what somebody   v1's, and nothing    -> replaced: v2's is laid anew             take_item
-    #              made of it               writes over it       -> (none): v1's is put back                item_back
-    #   (none), saved, or pending with no rename                 -> (none): what is there is left alone     item_back
+    #              made of it               writes over it       -> returning: right before v1's is back    item_back
+    #   returning  as replaced, or v1's     v1's                 -> replaced: the rename was not made       settle
+    #                                                            -> saved: it was                           item_back, settle
+    #   (none), saved                                            -> (none): what is there is left alone     item_back
     #
-    # Which way out of `pending`: the rename took v2's new file from beside its place, so where that file is, it was not made.
+    # Which way out of `pending` and `returning`: the rename takes the new file from beside its place, so where that file is, it was
+    # not made. Where v1 had none, the way back renames v2's to that name instead, and it is the other way round.
     # Whether launchd is to forget the job is another fact, `job`, noted before launchd is first asked to.
 
     def v2s(self):
@@ -911,6 +914,9 @@ class Run:
         if now["phase"] == "pending":
             made = self.as_it_is(self.item()) == now["v2"] or not there(self.item() + ".new")
             now["phase"] = "replaced" if made else "saved"
+            self.save()
+        elif now["phase"] == "returning":
+            now["phase"] = "saved" if there(self.item() + ".new") != now["whole"] else "replaced"
             self.save()
         return now["phase"]
 
@@ -1035,19 +1041,26 @@ class Run:
         if self.settle() != "replaced":
             self.item_done()
             return
-        at, kept, had = self.item(), self.path("login-item.plist"), self.s["login_item"]["v1"]
-        whole = had and there(kept)
+        at, kept, now = self.item(), self.path("login-item.plist"), self.s["login_item"]
+        had = now["v1"]
+        whole = bool(had) and there(kept)
         try:
+            gone(at + ".new")
             if whole:
-                self.lay(kept, at)
+                shutil.copy2(kept, at + ".new", follow_symlinks=False)
             else:
                 if had:
                     say("  v1's login item is not in %s any more, and v2's is removed: open nexus by hand after a login" % self.work)
-                gone(at)
+            if whole or there(at):
+                now.update(phase="returning", whole=whole)
+                self.save()
+                os.replace(*((at + ".new", at) if whole else (at, at + ".new")))
+                now["phase"] = "saved"
         except OSError as e:
             raise Stop("the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type "
                        "`back` again, which then brings v1 up" % (at, e))
         self.item_done()
+        gone(at + ".new")
 
     def item_done(self):
         was = {k: self.s.pop(k) for k in ("login_item", "job") if k in self.s}

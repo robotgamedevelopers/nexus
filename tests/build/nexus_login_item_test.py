@@ -3,6 +3,7 @@
 usage: nexus_login_item_test.py <source root> <scratch directory> [case]...     (without a name: all but by_others)
 The script's own steps over a made-up launchd, which goes by the login item as it was loaded. No process and no launchctl.
 """
+import concurrent.futures
 import contextlib
 import errno
 import fcntl
@@ -284,13 +285,13 @@ def taken_after_all():
 
 def item_stays():
     """v1's login item cannot be put back: v1 is not started on v2's, and the second time puts it back."""
-    for v1s, name in ((V1S, "replace"), (None, "unlink")):
+    for v1s, name in ((V1S, "replace"), (None, "replace")):
         with switch(v1s) as (run, launchd, item):
             said(lambda: run.start(None))
             real = getattr(os, name)
 
             def refuse(*a, **k):
-                if str(a[-1]) == str(item):
+                if str(item) in map(str, a):
                     raise OSError(errno.EPERM, "Operation not permitted")
                 return real(*a, **k)
             setattr(os, name, refuse)
@@ -298,7 +299,7 @@ def item_stays():
                 stopped(run.back, "is v2's still", "Operation not permitted", "type `back` again")
             finally:
                 setattr(os, name, real)
-            assert run.s["login_item"]["phase"] == "replaced" and (v1s is None or (Path(run.work) / "login-item.plist").read_bytes() == v1s)
+            assert run.settle() == "replaced" and (v1s is None or (Path(run.work) / "login-item.plist").read_bytes() == v1s)
             second_back(run, launchd, item, v1s)
     with switch() as (run, launchd, item):      # v1's is gone from WORK: v2's goes all the same, and that is said
         said(lambda: run.start(None))
@@ -542,11 +543,11 @@ def changed_meanwhile():
 
 def by_others():
     """Somebody else removes, makes or changes the login item at each step of a `go`, and the process ends at each step from there on; then
-    `back`, or `go` again and `back`. And the same in a second `go`, whose item is v2's: what is done to that is not v1's. What comes back
+    `back`, or `go` again and `back`. And the same in a second `go`, and in `back`: what is done to v2's item is not v1's. What comes back
     is v1's as somebody last left it, never v2's, and launchd has nothing of v2's."""
-    new, runs = V1S.replace(b"v1", b"v1, changed"), 0
+    new = V1S.replace(b"v1", b"v1, changed")
 
-    def one(v1s, to, second, i, j, how, again):
+    def one(v1s, to, part, i, j, how, again):
         """None: there are fewer steps than `i` or `j`. False: a change in the very moment of the rename, which nobody can see."""
         with going() as (run, launchd, item, order):
             if v1s is None:
@@ -564,7 +565,7 @@ def by_others():
                 assert launchd.app is None and "KeepAlive" not in (launchd.job or {}), "v1 beside v2's job"
                 assert (item.read_bytes() if item.exists() else None) == truth[0], "the login item is not v1's"
                 up[0] = True
-                run.s.pop("v1_ended")
+                run.s.pop("v1_ended", None)
                 run.save()
             run.end_v1, run.start_v1 = end_v1, start_v1
 
@@ -579,11 +580,12 @@ def by_others():
 
             def point(real, what):
                 def call(*a, **k):
-                    lands = what == "replace" and str(a[1]) == str(item)
+                    lands = what == "replace" and str(item) in map(str, a)
+                    is_v2 = lambda: item.exists() and item.read_bytes() == run.v2s()
                     if not armed[0]:
                         r = real(*a, **k)
                         if lands:
-                            v2_there[0] = item.read_bytes() == run.v2s()
+                            v2_there[0] = is_v2()
                         return r
                     calls[0] += 1
                     n = calls[0]
@@ -596,7 +598,7 @@ def by_others():
                         raise Cut
                     r = real(*a, **k)
                     if lands:
-                        v2_there[0] = item.read_bytes() == run.v2s()
+                        v2_there[0] = is_v2()
                     if n == j:
                         raise Cut
                     return r
@@ -606,12 +608,13 @@ def by_others():
             os.replace, tool["shutil"].copy2 = point(reals[0], "replace"), point(reals[1], "copy")
             run.launchd, run.command, run.save = point(run.launchd, "launchd"), point(run.command, "command"), point(inner, "save")
             try:
-                if second:
+                if part != "first go":
                     said(lambda: run.go(None))
+                if part == "second go":
                     launchd.ends(0)
                 armed[0], cut = True, False
                 try:
-                    said(lambda: run.go(None))
+                    said(run.back if part == "back" else lambda: run.go(None))
                 except (Cut, tool["Stop"]) as e:
                     cut = isinstance(e, Cut)
                 armed[0] = False
@@ -620,13 +623,21 @@ def by_others():
                 if calls[0] < i or cut is False and calls[0] < j:
                     return None
                 run.s = json.loads(Path(run.at).read_text())
-                if up[0]:
+                if part == "back":
+                    if not up[0]:
+                        said(run.back)
+                    elif {"login_item", "job"} & set(run.s) or run.s.get("v1_ended"):
+                        up[0] = False
+                        said(run.back)
+                    assert up[0] and (item.read_bytes() if item.exists() else None) == truth[0], "the login item is not v1's"
+                elif up[0]:
                     assert (item.read_bytes() if item.exists() else None) == truth[0], "touched with v1 up"
-                if again or up[0]:
-                    if not launchd.app:
-                        said(lambda: run.go(None))
-                    assert launchd.app
-                said(run.back)
+                if part != "back":
+                    if again or up[0]:
+                        if not launchd.app:
+                            said(lambda: run.go(None))
+                        assert launchd.app
+                    said(run.back)
                 assert up[0] and not {"login_item", "job"} & set(run.s)
                 v2_there[0] = False
                 if again:       # and all of it once more, on what is there now
@@ -637,28 +648,47 @@ def by_others():
             finally:
                 os.replace, tool["shutil"].copy2 = reals
 
-    for v1s in (V1S, None):
-        for to in (new, None):
-            for second in (False, True):
-                for again in (False, True):
-                    for i in range(1, 200):
-                        some = False
-                        for j in range(i, 200):
-                            for how in ("before", "after"):
-                                try:
-                                    r = one(v1s, to, second, i, j, how, again)
-                                except (AssertionError, tool["Stop"]) as e:
-                                    raise AssertionError(f"v1 {'had one' if v1s else 'had none'}, {'changed' if to else 'removed'} at {i}, cut {how} {j}, "
-                                                         f"{'second' if second else 'first'} go, {'go and back' if again else 'back'}: {e}") from e
-                                if r is None:
-                                    break
-                                some = True
-                                runs += r
-                            if r is None or r is False:
-                                break
-                        if not some:
-                            assert i > 5, i
-                            break
+    def every(v1s, to, part, again):
+        runs = 0
+        for i in range(1, 200):
+            some = False
+            for j in range(i, 200):
+                for how in ("before", "after"):
+                    try:
+                        r = one(v1s, to, part, i, j, how, again)
+                    except (AssertionError, KeyError, tool["Stop"]) as e:
+                        raise AssertionError(f"v1 {'had one' if v1s else 'had none'}, {'changed' if to else 'removed'} at {i}, cut {how} {j} in the "
+                                             f"{part}, then {'go and back' if again else 'back'}: {e!r}") from e
+                    if r is None:
+                        break
+                    some = True
+                    runs += r
+                if r is None or r is False:
+                    break
+            if not some:
+                assert i > 4, i
+                return runs
+        raise AssertionError("no end")
+
+    parts = [(v1s, to, part, again) for v1s in (V1S, None) for to in (new, None) for part in ("first go", "second go", "back") for again in (False, True)]
+    with concurrent.futures.ThreadPoolExecutor(max(2, min(8, os.cpu_count() or 2))) as pool:
+
+        def alone(of):      # each in a process of its own: they put their own hands in this one's `os`
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    os.write(w, str(every(*of)).encode())
+                    os._exit(0)
+                except BaseException as e:
+                    os.write(w, repr(e).encode()[:3000])
+                    os._exit(1)
+            os.close(w)
+            with os.fdopen(r) as f:
+                text = f.read()
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0, text
+            return int(text)
+        runs = sum(pool.map(alone, parts))
     assert runs > 1000, runs
     print(f"ok   {runs} times somebody else's change, a cut, and the way back: v1's login item is as somebody left it")
 
