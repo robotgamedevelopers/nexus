@@ -59,6 +59,12 @@ class Compared(switch.Run):
         self.s, self.v1, self.home, self.client, self.quiet = {"came": came}, str(room.v1), str(room.v1) + "-home", str(room.v1) + "-client", False
         self.room, self.to, self.rehearsal = room, str(room.v2), False
 
+    def ask(self, cmd, _seconds, **how):
+        return subprocess.run(cmd, timeout=LIMIT, **how)
+
+    def program(self, _name):
+        return o.count
+
     def count_v1(self, *how):
         return self.room.count(*how)
 
@@ -107,7 +113,7 @@ class Room:
             return "differs: " + ", ".join(dict.fromkeys(" ".join(l.split()[:1]) for l in [*(l for l in b if l not in a), *(l for l in a if l not in b)])) if set(a) != set(b) else "differs in order"
         try:
             compared.logins()
-        except (switch.Stop, AttributeError, OSError) as e:
+        except switch.Stop as e:
             return "the logins differ: " + re.sub(r"/\S+/", "", str(e))[:120]
         code, _out, err = run([o.engine, "import", "--release-v1", "--from", self.v1, "--to", self.v2], **env)
         if code != 0:
