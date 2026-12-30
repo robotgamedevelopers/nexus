@@ -577,7 +577,7 @@ def every_look():
             (v1 / "store/log").write_text("changed")
         if step == "lift":
             run.s["done"]["homes"] = 1
-            run.changed, run.moved_memories = lambda: {}, lambda: {}
+            run.changed, run.moved_memories = lambda: {"v1": []}, lambda: {}
         run.save()
 
     def acts(run, step):

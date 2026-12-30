@@ -856,7 +856,8 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             os.mkfifo(own / "pipe.md.from-v2")
             (own / "pipe.md").write_text("by v1")
             (away / "pipe.md").write_text("by v2")
-            right(switch("memories", ways=()), f"{ai}: sub/linked.md is not brought, for a link is on its way", f"{ai}: 1 files brought into v1")
+            stops(switch("memories", ways=()), f"{ai}: sub/linked.md is not brought, for a link is on its way", f"{ai}: 1 files brought into v1",
+                  "INCOMPLETE: 1 files", f"{ai}: sub/linked.md")
             assert (own / "pipe.md.from-v2.2").read_text() == "by v2" and [p.name for p in (root / "elsewhere").iterdir()] == ["linked.md"]
             for p in (own / "sub", own / "pipe.md", own / "pipe.md.from-v2", own / "pipe.md.from-v2.2"):
                 p.unlink()

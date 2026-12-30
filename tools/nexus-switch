@@ -579,11 +579,16 @@ class Run:
         self.profile = self.push_guard = None
         self.app = self.installed = None
         self.ways = {}
+        self.unbrought = []
         self.unknown = False  # whether v1 is as it was could not be compared
         self.missing_at = None  # where a rehearsal's list is kept, since its own directory goes
         Run.now = self
         if given is not None:
             self.save()
+
+    @staticmethod
+    def python():
+        return "%s, %s" % (sys.version.split()[0], os.path.realpath(sys.executable))
 
     def notes(self):
         """How far this is. Written twice: where the first is gone or does not read, the second is taken, and said."""
@@ -1381,6 +1386,7 @@ class Run:
             folder, name = self.held_open(own, rel), os.path.basename(rel)
             if folder is None:
                 n -= 1
+                self.unbrought.append("%s: %s" % (ai, rel))
                 say("  %s: %s is not brought, for a link is on its way in v1's memory; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
                 continue
             part = None
@@ -1410,6 +1416,7 @@ class Run:
                     os.unlink(part, dir_fd=folder)
             except OSError as e:  # one file's: the others come
                 n -= 1
+                self.unbrought.append("%s: %s" % (ai, rel))
                 say("  %s: %s is not brought: %s; v2's is in %s" % (ai, rel, e.strerror or e, os.path.join(place, rel)))
                 if part:
                     try:
@@ -1419,14 +1426,19 @@ class Run:
             finally:
                 os.close(folder)
         for rel in () if look else sorted(shut):
+            self.unbrought.append("%s: %s" % (ai, rel))
             say("  %s: %s is not brought, for it is shut to this login; v2's is in %s" % (ai, rel, os.path.join(place, rel)))
         return n
 
     def memories(self):
         if not self.s.get("back") or not self.s.get("memories"):
             raise Stop("no memory of v2's is kept here: this is for after `back`")
+        self.unbrought = []
         for ai in sorted(self.s["memories"]):
             say("  %s: %d files brought into v1" % (ai, self.bring(ai)))
+        if self.unbrought:
+            raise Stop("INCOMPLETE: %d files of the AIs' memories were not brought, each named above with why: %s. They are kept. Mend it, and type "
+                       "`memories` again: what is there already is not brought twice" % (len(self.unbrought), "; ".join(self.unbrought[:8])))
         say("Each AI has them from its next start: restart those that run. A name.from-v2 is one that was changed in v1 as well")
 
     def import_(self):
@@ -2146,6 +2158,7 @@ class Run:
                 if n:
                     say("  %s: %d files of its memory in v2 were not brought into v1 after the last `back`: they stay in %s" % (ai, n, self.s["memories"][ai]))
             self.s["memories"] = {}
+        self.s["python"] = self.python()
         choice = [self.profile, self.push_guard]
         if self.s.get("choice", choice) != choice:
             say("--profile or --push-guard is another than before: the import is made anew")
@@ -2484,6 +2497,8 @@ class Run:
         t = time.time()
         say("back, from after: %s" % ([s for s in STEPS if s in self.s["done"]] or ["nothing"])[-1])
         say("  it costs: " + self.cost())
+        if self.s.get("python", self.python()) != self.python():
+            say("  `go` ran under Python %s, and this runs under %s: no fault, both are tested" % (self.s["python"], self.python()))
         # v1 is looked at with v2 up: a fault there leaves v2 as it is. But for a restore that was cut, which comes first.
         cut = list(self.s.get("restoring", {}))
         changed = [] if cut else self.look_at_v1(restore)
