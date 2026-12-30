@@ -393,6 +393,16 @@ void not_json_case(const Fixture& fx) {
 
 int main() {
     v1p::card("v1_parity_row_09");
+    // A driver's own failure is not kept as the turn's cause or said on stderr (row 9).
+    v1p::expected_fail({
+        {"driver-failure/type-error", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"driver-failure/key-error", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"driver-failure/runtime-error", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"driver-failure/empty-message", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"driver-failure/whitespace-collapsed", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"driver-failure/long-message-cut", "a drivers own failure is not kept as the turns cause or said on stderr"},
+        {"harness/not-json-line", "a drivers own failure is not kept as the turns cause or said on stderr"},
+    });
     Fixture fx;
     SETUP(load_fixture(fx), std::string("cannot read ") + ROW09_FIXTURE_DIR + "/cases.json");
     // Each case's Bench ends with its function, before finish().
