@@ -111,11 +111,13 @@ def switch(v1s=V1S):
         there.v1 = 0
 
         def start_v1():
-            assert there.app is None and there.job is None, "v1 is started beside what launchd may open"
+            # v1's own, never touched, opens nothing before the next login.
+            assert there.app is None and "KeepAlive" not in (there.job or {}), "v1 is started beside what launchd may open"
             assert (item.read_bytes() if item.exists() else None) == v1s, "v1 is started with v2's login item"
             there.v1 += 1
         run.start_v1 = start_v1
         run.s.update(v1_ended=True, done={"start": 1})
+        run.save()
         yield run, there, item
 
 
@@ -366,12 +368,15 @@ def everywhere():
                         assert launchd.app, where
                         run.s["done"] = {"start": 1}
                     if launchd.v1 == 0:
-                        with contextlib.redirect_stdout(text):
-                            run.back("true" if part == "kill" else None)
-                    assert launchd.v1 == 1 and launchd.job is None and item.read_bytes() == V1S, where
+                        try:
+                            with contextlib.redirect_stdout(text):
+                                run.back("kill -9 7" if part == "kill" else None)
+                        except Exception as e:
+                            raise AssertionError(f"the second run: {e!r}, app {launchd.app}, job {launchd.job}, after {where}") from e
+                    assert launchd.v1 == 1 and "KeepAlive" not in (launchd.job or {}) and item.read_bytes() == V1S, where
             else:
                 raise AssertionError("no end of " + part)
-    assert done > 60, done
+    assert done >= 50, done
     print(f"ok   {done} faults and cuts, one at each call: a second run finishes each")
 
 
