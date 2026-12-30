@@ -1621,7 +1621,11 @@ void test_a_live_message_ends_a_call() {
     const char* wait = R"({"action":"wait","host":"bench1","job":"00000000000000ab","timeoutSeconds":3600})";
     const char* watch = R"({"args":["run","watch","42","--repo","robotgamedevelopers/nexus"]})";
     const char* copy = R"({"action":"copy_from","host":"bench1","remote":"out","path":"got"})";
-    rig.backend->meanwhile = [&rig] { CHECK(!rig.live.end("s-bo") && rig.live.end("s-ada")); };
+    // Answered at once, before the program it ends has gone.
+    rig.backend->meanwhile = [&rig] {
+        CHECK(!rig.live.end("s-bo") && rig.live.end("s-ada"));
+        (void)rig.coord.drain_completions();
+    };
     int id = 0;
     const auto ask = [&](const char* tool, const char* args) {
         const std::string text = reply_text(rig.call(caller_named("ada"), ++id, tool, args, deferred), is_err);
