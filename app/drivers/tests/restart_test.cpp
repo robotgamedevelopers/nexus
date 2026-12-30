@@ -1570,6 +1570,66 @@ void test_a_prompt_waits_for_the_stopped_driver_to_end() {
     }
 }
 
+// One that outlives its SIGKILL, refused or slow to take effect, still holds the conversation: no second driver is started
+// beside it, however long that lasts. The kill is tried again, spaced; the prompt waits and goes once, when it has ended.
+void test_no_driver_starts_beside_one_that_outlives_its_kill() {
+    for (const bool refused : {true, false}) {
+        Rig r;
+        r.add("cl", "cl", Harness::Claude);
+        r.ends.ends_on_close = false;
+        r.ends.ignore_term = true;
+        r.ends.refuse_force = refused;
+        r.ends.delay_force_exit = !refused;
+        const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+        const auto poll = [&](std::uint64_t now) { CHECK(r.mgr->poll_session("cl", 0, now).is_ok()); };
+        const auto written = [&] {
+            return std::count_if(r.written.begin(), r.written.end(),
+                                 [](const Written& w) { return w.line.find("the next prompt") != std::string::npos; });
+        };
+        CHECK(r.mgr->submit_prompt("cl", "work", nullptr, false, 1000).is_ok());
+        r.host.enqueue_stdout_all(R"({"type":"system","subtype":"init","session_id":"vend-1"})");
+        r.host.enqueue_stdout_all(R"({"type":"result","subtype":"success","is_error":false})");
+        poll(2000);
+        CHECK(r.mgr->blank_slate("cl").is_ok());
+        CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 2001).is_ok());
+        for (std::uint64_t now = 2100; now <= 6000; now += 100) poll(now);
+        CHECK(r.ends.terms == 1 && r.ends.kills == 1 && r.host.spawned_specs().size() == 1);
+        if (refused) {
+            // Past the wait of a start for the old driver (45 s) too.
+            for (std::uint64_t now = 6100; now <= 70'000; now += 100) {
+                poll(now);
+                CHECK(r.host.spawned_specs().size() == 1 && r.ends.beside == 0 && written() == 0);
+            }
+            CHECK(r.ends.kills == 33);      // each 2 s, not at each poll
+            CHECK(snap().queue.size() == 1 && snap().queue.front().text == "the next prompt" && r.mgr->driver_pid("cl") == -1);
+            r.ends.refuse_force = false;
+        } else {
+            poll(6100);     // killed, and not gone yet
+            CHECK(r.host.spawned_specs().size() == 1 && written() == 0);
+        }
+        for (std::uint64_t now = 70'100; now < 73'000; now += 100) poll(now);
+        CHECK(r.ends.kills == (refused ? 34 : 1) && r.ends.running.size() == 1 && r.ends.beside == 0);
+        CHECK(r.host.spawned_specs().size() == 2 && snap().open_turn != 0 && snap().queue.empty() && written() == 1);
+        CHECK(!snap().last_turn_errored && snap().driver_alive);
+    }
+    // The server's own stop does not wait for it: its bound is the grace.
+    Rig r;
+    r.add("ada", "ada");
+    CHECK(r.mgr->start_driver("ada").is_ok());
+    CHECK(r.mgr->poll_session("ada", 0, 1000).is_ok());
+    r.ends.ends_on_close = false;
+    r.ends.ignore_term = true;
+    r.ends.refuse_force = true;
+    CHECK(r.mgr->blank_slate("ada").is_ok());
+    for (std::uint64_t now = 1100; now < 8000; now += 100) CHECK(r.mgr->poll_session("ada", 0, now).is_ok());
+    std::uint64_t now = 50'000;
+    r.mgr->end_drivers([&] { return now; }, [&](int ms) {
+        now += static_cast<std::uint64_t>(ms);
+        CHECK(now < 60'000);
+    });
+    CHECK(now <= 54'050);
+}
+
 // The task a fresh driver runs is its own, though it has the name of the one the stop ended.
 void test_claude_replaces_a_cancelled_task(bool restart) {
     Rig r;
@@ -1690,6 +1750,7 @@ int main() {
     test_a_stop_while_the_driver_starts();
     test_two_stops_end_one_driver();
     test_a_prompt_waits_for_the_stopped_driver_to_end();
+    test_no_driver_starts_beside_one_that_outlives_its_kill();
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();
