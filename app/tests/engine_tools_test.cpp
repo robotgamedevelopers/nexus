@@ -247,6 +247,73 @@ void test_tools_from_a_session() {
     eng.close();
 }
 
+// An answer too large for one turn is written to a file in the AI's own project, off the loop, with what the vault names taken
+// out of it as in the answer (v1 nexus_rpc/result_cap.py; app/broker/long_answer.h).
+void test_a_long_answer_is_kept_in_the_ais_project() {
+    Rig rig;
+    rig.place("build-7", "");
+    engine::UnifiedServerEngine eng(rig.cfg);
+    CHECK(eng.open().ok());
+    rig.sessions(eng);
+    nexus::app::signin::PrivateAction set;
+    set.kind = nexus::app::signin::PrivateActionKind::VaultSet;
+    set.session = rig.emma;
+    set.ai = "emma";
+    set.account = "fixture";
+    set.name = "FIRST_KEY";
+    set.secret = nexus::app::signin::SecretValue("a-made-up-value");
+    nexus::app::signin::SecretValue stored;
+    CHECK(eng.secrets()->vault_page(set, stored).empty());
+
+    std::string full;
+    for (int i = 0; i < 9000; ++i) full += "record " + std::to_string(i) + "\n";
+    full += "a-made-up-value\nthe end\n";
+    eng.set_async_mcp_tool_planner([&](const broker::CallerContext&, const std::string& tool, const broker::JsonValue&) {
+        std::optional<engine::UnifiedServerEngine::AsyncMcpToolPlan> plan;
+        if (tool != "nexus_registry") return plan;
+        plan.emplace();
+        plan->work = [full](const std::atomic<bool>&) {
+            broker::BrokerInfraResult r;
+            r.text = full;
+            return r;
+        };
+        return plan;
+    });
+    std::vector<std::string> late;
+    const auto ask = [&] {
+        CHECK(eng.seat_endpoints()->send_virtual_request(std::to_string(rig.emma), false, request("nexus_registry", {}),
+                                                         [&late](std::string r) { late.push_back(std::move(r)); }).empty());
+        CHECK(eng.async_jobs().run_next_manual_work());
+        (void)eng.drain_async_completions();
+    };
+    const fs::path work = rig.root / "work" / "emma";
+    const auto spilled = [&] {
+        std::vector<fs::path> found;
+        for (const auto& e : fs::recursive_directory_iterator(work)) {
+            if (e.path().extension() == ".txt") found.push_back(e.path());
+        }
+        return found;
+    };
+    ask();
+    CHECK(late.empty() && spilled().empty());  // nothing was written on the loop, and the answer waits for the file
+    CHECK(eng.async_jobs().run_next_manual_work());
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 1 && spilled().size() == 1);
+    if (late.size() != 1 || spilled().size() != 1) return;
+    const std::string got = text_of(late.front()), kept = read_file(spilled().front());
+    CHECK(got.size() < 10'000 && got.rfind("record 0\nrecord 1\n", 0) == 0);
+    CHECK(has(got, "The whole output is in " + fs::canonical(spilled().front()).string() + ". Read it with"));
+    CHECK(has(kept, "record 8999\n") && has(kept, "\nthe end\n") && !has(kept, "a-made-up-value"));
+
+    // The AI is stopped while its file waits to be written: what is shown says so.
+    ask();
+    eng.async_jobs().on_ai_stopped("emma");
+    (void)eng.drain_async_completions();
+    CHECK(late.size() == 2 && has(text_of(late.back()), "could not be kept in a file for you: the AI was stopped. "));
+    CHECK(text_of(late.back()).size() == 65536);
+    eng.close();
+}
+
 std::size_t tells(engine::UnifiedServerEngine& eng) {
     std::size_t n = 0;
     for (const auto& m : eng.bus().snapshot().messages) {
@@ -1310,6 +1377,7 @@ int main(int argc, char** argv) {
         {"each_harness_is_offered_v1s_tools", test_each_harness_is_offered_v1s_tools},
         {"every_field_v1_had_reaches_its_handler", test_every_field_v1_had_reaches_its_handler},
         {"tools_from_a_session", test_tools_from_a_session},
+        {"a_long_answer_is_kept_in_the_ais_project", test_a_long_answer_is_kept_in_the_ais_project},
         {"a_message_the_harness_has_not_taken", test_a_message_the_harness_has_not_taken},
         {"antigravity_steer_taken_when_p0_ends", test_antigravity_steer_taken_when_p0_ends},
         {"rpc_steers_delivered_at_ack_on_codex_muse_and_grok", test_rpc_steers_delivered_at_ack_on_codex_muse_and_grok},

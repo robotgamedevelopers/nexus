@@ -1165,6 +1165,13 @@ OutputCapSpec OutputCapSpec::for_tool(std::string_view tool_name) noexcept {
     OutputCapSpec s;
     s.head_bytes = 131072;
     s.tail_bytes = 0;
+    // v1's drivers read their own helpers' output whole (tool-helper.ts): an inventory cut short is no JSON, and the AI has
+    // the whole of it in a file (broker/long_answer.h). 1 MiB, as an exec's, where v1 had 64: the answer is redacted on the
+    // server's loop, about a fifth of a second for each.
+    for (const std::string_view helper : {"nexus_registry", "nexus_config", "nexus_sprint", "nexus_cairn", "nexus_roadmap",
+                                          "nexus_reserve", "nexus_secrets", "nexus_tools"}) {
+        if (tool_name == helper) s.head_bytes = 1024u * 1024u;
+    }
     return s;
 }
 
@@ -1699,6 +1706,7 @@ Status WalledProcessRunner::prepare_request(const WalledRunRequest& req, const W
         wreq.own_command = req.own_command;
         wreq.stand_in_dir = req.stand_in_dir;
         wreq.own_harness_reads = req.own_harness_reads;
+        if (req.mode == WalledRunMode::PinnedHelper) wreq.session_notes_dir = req.session_notes_dir;
         wreq.wall_line = &out_prepared.wall_line;
         if (req.mode == WalledRunMode::PinnedHelper) {
             wreq.net_tcp = helper_net_tcp;

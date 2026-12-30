@@ -3,11 +3,12 @@
 // AppBusPruneTraceData.tla for TLC to check against app/bus/models/AppBusPrune.tla through AppBusPruneTrace.tla.
 //
 //   app_bus_prune_walk <seed> <steps> <out.tla> [--faulty-prunelive | --faulty-prunecurrent |
-//                                              --faulty-pruneaside]
+//                                              --faulty-pruneaside | --faulty-strandunknown]
 //
 // prunelive: BusFault::PruneLive (a prune also takes the taken mail of an archived session). prunecurrent:
 // BusFault::PruneCurrent (a prune drops the fired mark a waiting wake holds, so it fires again). pruneaside:
-// BusFault::PruneAsideMark (a prune drops the mark of a wake set aside). Each faulty walk
+// BusFault::PruneAsideMark (a prune drops the mark of a wake set aside). strandunknown: BusFault::StrandUnknown (mail a
+// closed session may have had stays with it, and no AI is told). Each faulty walk
 // must be rejected (Matches is violated: the code's state leaves the model's).
 //
 // How the code's state reads as the model's. Two AIs, "a" and "b", open three sessions each: model sessions 1 to 3
@@ -21,7 +22,9 @@
 // fired_occurrences holds "<id>@...". A timer's occurrence index is 1 for its first due time and one more per period:
 // tdue is its wake's due time as an index, tmark the indexes of its marks, tout_idx the last occurrence it fired and
 // tout that occurrence's stage while it waits ("none" once given or pruned). The sink leaves every delivery waiting
-// for confirmation, so taking and delivering are separate steps.
+// for confirmation, so taking and delivering are separate steps. At every second close of a session with taken mail the
+// sink says its driver may have had it, which makes that mail unknown; an AI is told of it by a notice, or beside its
+// next mail, by turns (`told`).
 //
 // Twice, a fired wake's record is rewritten as a newer build's (the header's version raised), and the bus's next load
 // sets it aside; some ticks later its own bytes are put back and it is revived. A wake set aside reads as before it,
@@ -60,9 +63,13 @@ public:
         open.push_back({req.session_id, req.expected_attempt});
         return WakeDeliveryOutcome{WakeDeliveryOutcome::Kind::DispatchedPendingConfirm, {}, {}};
     }
-    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string&) override {
-        return ReconcileProbe::StillPending;
+    // Whether a closing session's driver may have had its mail. An occurrence ("<wake>@<due>") waits on, as it did.
+    bool unsure = false;
+    unsigned asked = 0;
+    ReconcileProbe probe_attempt(std::uint64_t, std::uint64_t, const std::string& id) override {
+        return unsure && id.find('@') == std::string::npos ? ReconcileProbe::MayHaveAccepted : ReconcileProbe::StillPending;
     }
+    bool tell(std::uint64_t, const std::string&, const std::string&) override { return ++asked % 2 == 1; }
 };
 
 const char* stage_name(MessageStage st) {
@@ -117,6 +124,7 @@ struct View {
     std::vector<std::string> wake = std::vector<std::string>(kWakes, "none");
     std::vector<bool> mark = std::vector<bool>(kWakes, false);
     std::set<int> aside;
+    std::set<int> told;
     std::vector<bool> tset = std::vector<bool>(kTimers, false);
     std::vector<int> tdue = std::vector<int>(kTimers, 1);
     std::vector<std::string> tout = std::vector<std::string>(kTimers, "none");
@@ -130,8 +138,8 @@ int main(int argc, char** argv) {
     walk::Args args;
     if (!walk::parse(argc, argv, args)) return 2;
     if (!args.faulty.empty() && args.faulty != "prunelive" && args.faulty != "prunecurrent" &&
-        args.faulty != "pruneaside") {
-        std::fprintf(stderr, "unknown fault %s (prunelive, prunecurrent, pruneaside)\n", args.faulty.c_str());
+        args.faulty != "pruneaside" && args.faulty != "strandunknown") {
+        std::fprintf(stderr, "unknown fault %s (prunelive, prunecurrent, pruneaside, strandunknown)\n", args.faulty.c_str());
         return 2;
     }
 
@@ -143,6 +151,7 @@ int main(int argc, char** argv) {
     if (args.faulty == "prunelive") bus.set_fault_for_test(BusFault::PruneLive);
     if (args.faulty == "prunecurrent") bus.set_fault_for_test(BusFault::PruneCurrent);
     if (args.faulty == "pruneaside") bus.set_fault_for_test(BusFault::PruneAsideMark);
+    if (args.faulty == "strandunknown") bus.set_fault_for_test(BusFault::StrandUnknown);
     if (!bus.init_home("0193a6f2-4c1e-7d3b-9a52-61f0c8e2b7a4").ok || !bus.add_ai("a").ok || !bus.add_ai("b").ok) {
         return 1;
     }
@@ -174,6 +183,8 @@ int main(int argc, char** argv) {
     const auto occ_index = [](const Timer& t, std::uint64_t due_ms) {
         return due_ms < t.start ? 0 : static_cast<int>((due_ms - t.start) / t.every) + 1;
     };
+    std::size_t unknown_moved = 0;
+    unsigned closes_with_taken = 0;
     std::size_t msgs_pruned = 0, marks_pruned = 0, timers_given = 0;
 
     const auto observe = [&]() {
@@ -192,6 +203,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             v.stage[i] = stage_name(it->second->stage);
+            if (it->second->stage == MessageStage::Unknown && it->second->unknown_told_to_ai) v.told.insert(static_cast<int>(i + 1));
             const auto to = model_of.find(it->second->to_session);
             last_to[i] = to == model_of.end() ? 0 : to->second;
             v.msg_to[i] = last_to[i];
@@ -268,6 +280,7 @@ int main(int argc, char** argv) {
             ", msg_to |-> " + tuple(v.msg_to, [](int t) { return std::to_string(t); }) +
             ", msg_from |-> " + tuple(from_tuple, [](int t) { return std::to_string(t); }) +
             ", stage |-> " + tuple(v.stage, quoted) +
+            ", told |-> " + int_set(v.told) +
             ", wake |-> " + tuple(v.wake, quoted) +
             ", mark |-> " + tuple(v.mark, [](bool b) { return walk::boolean(b); }) +
             ", aside |-> " + int_set(v.aside) +
@@ -389,9 +402,13 @@ int main(int argc, char** argv) {
             now = observe();
             std::set<int> msgs, wakes, tms;
             moved(before, now, "queued", "pending", "waiting", "pending", "waiting", "pending", msgs, wakes, tms);
-            if (!msgs.empty() || !wakes.empty() || !tms.empty()) {
+            std::set<int> tells;
+            for (const int m : now.told) {
+                if (before.told.count(m) == 0) tells.insert(m);
+            }
+            if (!msgs.empty() || !wakes.empty() || !tms.empty() || !tells.empty()) {
                 head = "op |-> \"take\", msgs |-> " + int_set(msgs) + ", wakes |-> " + int_set(wakes) +
-                       ", timers |-> " + int_set(tms);
+                       ", timers |-> " + int_set(tms) + ", tells |-> " + int_set(tells);
             }
         } else if (pick < 13 && !sink.open.empty()) {
             const std::size_t k = rng.below(static_cast<unsigned>(sink.open.size()));
@@ -425,8 +442,15 @@ int main(int argc, char** argv) {
             const std::vector<int>& from = !holding.empty() ? holding : any;
             if (!from.empty() && (!holding.empty() || step > args.steps / 2)) {
                 const int s = from[rng.below(static_cast<unsigned>(from.size()))];
+                sink.unsure = !holding.empty() && ++closes_with_taken % 2 == 1;
                 if (bus.archive_session(real[static_cast<std::size_t>(s)]).ok) {
                     now = observe();
+                    std::set<int> unsure;
+                    for (std::size_t i = 0; i < kMaxMsgs; ++i) {
+                        if (now.stage[i] != "unknown") continue;
+                        if (before.stage[i] == "pending") unsure.insert(static_cast<int>(i + 1));
+                        if (before.msg_to[i] == s && now.msg_to[i] != s) ++unknown_moved;
+                    }
                     const BusState st = bus.snapshot();
                     int cont = 0;
                     for (const auto& ai : st.ais) {
@@ -435,7 +459,8 @@ int main(int argc, char** argv) {
                             cont = model_of.count(it->second) ? model_of.at(it->second) : 0;
                         }
                     }
-                    head = "op |-> \"archive\", sess |-> " + std::to_string(s) + ", cont |-> " + std::to_string(cont);
+                    head = "op |-> \"archive\", sess |-> " + std::to_string(s) + ", cont |-> " + std::to_string(cont) +
+                           ", unsure |-> " + int_set(unsure);
                 }
             }
         } else if (pick < 16 && wake_ids.size() < static_cast<std::size_t>(kWakes)) {
@@ -485,6 +510,10 @@ int main(int argc, char** argv) {
     std::printf("pruned %zu messages and %zu fired marks, gave %zu timer occurrences, over %d steps\n", msgs_pruned,
                 marks_pruned, timers_given, args.steps);
     if (!walk::write(args.out, "AppBusPruneTraceData", records, "")) return 1;
+    if (args.faulty.empty() && unknown_moved == 0) {
+        std::fprintf(stderr, "the walk never closed a session with mail it may have had: it binds nothing\n");
+        return 3;
+    }
     if (args.faulty.empty() && (msgs_pruned == 0 || marks_pruned == 0 || timers_given == 0 || asides_done == 0 || restores == 0)) {
         std::fprintf(stderr, "the walk never pruned a message or a mark, gave a timer occurrence, set a wake aside or loaded a closed session: it binds "
                              "nothing\n");

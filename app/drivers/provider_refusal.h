@@ -33,4 +33,8 @@ bool antigravity_throttled(std::string_view words);
 // One model's quota, or an enterprise user's: a refusal of its own, never the account's limit or a throttle.
 bool antigravity_quota_words(std::string_view words);
 
+// v1 driver.py redacted(): one line, every address and every run of 24 or more characters that could be a key replaced.
+// The manager's own redactor reads the line as well; it knows the kinds of key it was taught.
+std::string without_keys(std::string_view text);
+
 } // namespace nexus::app::drivers

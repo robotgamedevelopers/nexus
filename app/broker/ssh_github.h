@@ -294,6 +294,9 @@ struct NovaBridgePreparedCall {
     // The same helper run once before it, in the same place, its answer dropped: a cairn store is opened before a note
     // is kept in it, as v1 opened it. Holds no secret.
     std::vector<std::string> first_argv;
+    // A directory of the server's this run reads and never writes: the notes nexus kept for this session before its AI had
+    // a store of its own. Empty: none.
+    std::string session_notes_dir;
     std::vector<std::string> clean_env;
     std::vector<std::pair<std::string, std::string>> secret_env;
     std::vector<std::string> net_tcp_ports;

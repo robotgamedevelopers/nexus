@@ -795,6 +795,16 @@ void test_bounded_output_capture_v1_markers() {
         CHECK_TRUE(!cap.truncated() && cap.finish() == whole);
     }
 
+    // The tools v1 ran through its own helpers: an inventory comes through whole
+    for (const char* tool : {"nexus_registry", "nexus_config", "nexus_sprint", "nexus_cairn", "nexus_roadmap", "nexus_reserve"}) {
+        const OutputCapSpec spec = OutputCapSpec::for_tool(tool);
+        CHECK_TRUE(spec.head_bytes == 1024u * 1024u && spec.tail_bytes == 0);
+        BoundedOutputCapture cap(spec);
+        const std::string inventory(300000, 'i');
+        cap.feed(inventory);
+        CHECK_TRUE(!cap.truncated() && cap.finish() == inventory);
+    }
+
     // 3. Default / nexus_github: 131072 head + 0 tail
     {
         const OutputCapSpec spec = OutputCapSpec::for_tool("nexus_github");

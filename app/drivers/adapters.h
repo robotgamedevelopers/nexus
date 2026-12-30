@@ -175,7 +175,9 @@ public:
     std::string encode_goal_query() const;
     // Codex: "/goal <objective>" or "/goal clear" as its thread's request, whose answer is read as the query's is. Empty
     // for anything else.
-    std::string encode_goal_command(std::string_view command) const;
+    // Each has an id of its own, which the Goal that answers it names.
+    std::string encode_goal_command(std::string_view command);
+    const std::string& last_goal_request() const { return goal_request_; }
     // Codex's account/read with refreshToken false (v1 backends.py:1736), the step of its boot between initialize and
     // the thread (sessions.cpp advance_codex_boot; its answer is read by codex_account_answer, login_words.h).
     std::string encode_account_read(std::uint64_t req_id) const;
@@ -187,6 +189,13 @@ public:
     bool take_account_check_failed() { return std::exchange(account_check_failed_, false); }
     // Whether a check has failed, unconsumed: a turn-less error with a turn open is that turn's failure.
     bool account_check_failed() const { return account_check_failed_; }
+    // Codex says it could not load nexus's own tools (v1 drivers/rpc/nexus_rpc/driver.py Rpc.read): the Error for it, of the
+    // turn if one is open. False: the line says nothing of the kind. Another server's failure, and once the AI's thread is
+    // known a sub-agent's, are none.
+    bool take_codex_tools_failure(const JsonValue& doc, std::uint64_t active_turn, std::vector<proto::DriverMessage>& events_out);
+    // Whether they failed: this driver has no nexus tools and is ended.
+    bool tools_failed() const { return tools_failed_; }
+    bool take_tools_failed() { return std::exchange(tools_failed_, false); }
 
     inline static constexpr std::uint64_t kAntigravityIdleSettleMs = 250;
 
@@ -538,6 +547,9 @@ private:
     mutable std::map<std::uint64_t, std::string> account_checks_;
     std::uint64_t next_account_check_id_ = kAccountCheckFirstId;
     bool account_check_failed_ = false;
+    bool tools_failed_ = false;
+    std::string goal_request_;
+    std::uint64_t goal_requests_ = 0;
     void send_account_check(std::string_view method);
     bool account_check_answered(const JsonValue& doc, std::uint64_t active_turn,
                                 std::vector<proto::DriverMessage>& events_out);

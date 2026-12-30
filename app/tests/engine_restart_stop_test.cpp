@@ -2119,6 +2119,68 @@ void test_codex_boot_queue_is_accepted_once() {
 }
 
 // A wake an AI set for itself that fires while its driver boots goes with the person's /stop: it is still the bus's.
+// A friend's mail opens a Codex turn whose nexus tools failed: it goes back to the queue and a fresh driver has it. A server
+// that ends in that turn leaves it no less owed than any other mail of a cut turn: given again once, saying so.
+void test_mail_put_back_after_the_tools_failed_survives_a_cut() {
+    constexpr auto mail = "MAIL-PUT-BACK";
+    Box box("codex-tools", false);
+    if (!box.open_engine() || !box.add_ai("wren") || !box.add_ai("ivy")) { CHECK(false); return; }
+    const std::string a = box.open_codex("wren", (box.dir / "wren").string());
+    if (a.empty() || box.open_session("ivy", "main", (box.dir / "ivy").string()).empty()) { CHECK(false); return; }
+    std::size_t read = 0;
+    const auto boot = [&] {     // answers each request of a starting Codex as it comes
+        for (int i = 0; i < 6; ++i) {
+            box.settle();
+            const auto writes = box.host.writes();
+            for (; read < writes.size(); ++read) {
+                const auto& w = writes[read];
+                const auto id = json_id(w);
+                const auto has = [&](const char* what) { return w.find(what) != std::string::npos; };
+                const char* result = has("\"initialize\"") ? R"({"userAgent":"fixture"})"
+                    : has("\"account/read\"") ? R"({"account":{"type":"chatgpt","planType":"plus"}})"
+                    : has("\"thread/start\"") || has("\"thread/resume\"") ? R"({"thread":{"id":"th-42"}})" : nullptr;
+                if (id && result) box.host.inner().enqueue_stdout_all("{\"id\":" + std::to_string(*id) + ",\"result\":" + result + "}");
+            }
+        }
+    };
+    const auto turns = [&](std::size_t from) {
+        const auto writes = box.host.writes();
+        return std::count_if(writes.begin() + static_cast<std::ptrdiff_t>(from), writes.end(), [&](const auto& w) {
+            return w.find("turn/start") != std::string::npos && w.find(mail) != std::string::npos;
+        });
+    };
+    const auto rows = [&] {
+        const auto& all = box.eng->drivers().session(a)->transcript;
+        return std::count_if(all.begin(), all.end(), [&](const auto& row) { return row.text.find(mail) != std::string::npos; });
+    };
+    boot();
+    const auto id = mid_of(box.eng->handle_rpc(
+        "ivy", std::string(R"({"op":"bus.send","to":"wren","subject":"work","body":")") + mail + R"("})"));
+    boot();
+    const auto attempt = box.eng->drivers().session(a)->opening_give;
+    CHECK(!id.empty() && turns(0) == 1 && attempt != 0 && rows() == 1);
+    box.host.inner().enqueue_stdout_all(
+        R"({"method":"mcpServer/startupStatus/updated","params":{"threadId":"th-42","name":"nexus","status":"failed","error":"gone"}})");
+    box.settle();
+    const auto* put_back = box.eng->drivers().session(a);
+    CHECK(put_back->open_turn == 0 && put_back->queue.size() == 1);
+    CHECK(!put_back->queue.empty() && put_back->queue.front().give == attempt);
+    CHECK(box.eng->drivers().has_queued_bus_attempt(attempt));
+    box.clock.advance(6'000);
+    boot();
+    const auto* again = box.eng->drivers().session(a);
+    CHECK(turns(0) == 2 && again->open_turn != 0 && again->opening_give == attempt);
+    CHECK(again->turn_gives == std::vector<std::uint64_t>{attempt} && rows() == 1);
+
+    const auto from = box.host.writes().size();
+    if (!box.restart_server()) { CHECK(false); return; }
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") == std::string::npos);
+    boot();
+    CHECK(turns(from) == 1 && saw_marked_replay(box, from, mail) && rows() == 1);
+    CHECK(box.count_from(from, "The session was interrupted. Please continue") == 0);
+    CHECK(box.eng->bus().delivery_status("ivy", id).find("DELIVERED") != std::string::npos);
+}
+
 void test_own_wake_during_a_boot_goes_with_the_stop() {
     Box box("ownwake", false);
     if (!box.open_engine()) { CHECK(false); return; }
@@ -2365,6 +2427,7 @@ int main(int argc, char** argv) {
         {"what_was_caught_and_the_cut_mail", test_what_was_caught_and_the_cut_mail},
         {"resume_prompt_precedes_cut_mail_while_antigravity_loads", test_resume_prompt_precedes_cut_mail_while_antigravity_loads},
         {"codex_boot_queue_is_accepted_once", test_codex_boot_queue_is_accepted_once},
+        {"mail_put_back_after_the_tools_failed_survives_a_cut", test_mail_put_back_after_the_tools_failed_survives_a_cut},
     });
     if (asked != 0) return asked;
     if (g_failed != 0) {

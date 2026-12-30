@@ -97,6 +97,8 @@ add_library(nexus_app_broker STATIC
     broker/house.cpp
     broker/house_tools.h
     broker/house_tools.cpp
+    broker/long_answer.h
+    broker/long_answer.cpp
     broker/line_regex.h
     broker/line_regex.cpp
     broker/source_tool.cpp
@@ -532,6 +534,7 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/reply_image.h
         engine/reply_image.cpp
         engine/reply_image_engine.cpp
+        engine/long_answers_engine.cpp
         engine/attachment_receive.h
         engine/attachment_receive.cpp
         engine/attachment_engine.cpp
@@ -2091,7 +2094,7 @@ if(NEXUS_UNIFIED_ENGINE)
                     offered=each_harness_is_offered_v1s_tools
                     called=every_field_v1_had_reaches_its_handler,tools_from_a_session,an_ai_is_told_the_names_of_its_own_secrets,a_fixed_rough_edge_is_told_once,a_build_that_stops_an_ai_is_asked_about
                     steers=a_message_the_harness_has_not_taken,antigravity_steer_taken_when_p0_ends,rpc_steers_delivered_at_ack_on_codex_muse_and_grok,muse_stuck_line_and_held_end_ack,given_back_mail_in_ledger_and_admin_restart
-                    kept=a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
+                    kept=a_long_answer_is_kept_in_the_ais_project,a_closed_tab_is_no_choice,the_boards_files_are_the_ais_own,what_an_ai_declared_is_there_after_a_restart,the_ledger_names_the_ais_other_conversations,a_sessions_name_is_kept,a_declaration_past_its_time_is_asked_about)
             else()
                 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run/app_${name}_test)
                 add_test(NAME app_${name}_test COMMAND app_${name}_test
@@ -3707,7 +3710,7 @@ if(NEXUS_UNIFIED_ENGINE)
             admin=an_admin_restarts_a_friend,a_message_given_again_by_a_restart_survives_a_cut,an_admins_restart_keeps_the_persons_stop,an_admin_starts_a_friend
             cut=resolved_notice_cut_survives_cold_reopen,a_cut_turns_mail_is_given_again,cut_mail_precedes_the_person_prompt_queued_behind_it,cut_mail_waits_in_the_queue_during_a_credit_hold_kept,cut_mail_waits_in_the_queue_during_a_credit_hold_then_cleared,cut_mail_distinguishes_a_held_steer,unknown_notice_survives_a_cut_before_its_first_write,mail_steered_behind_an_unwritten_person_prompt_survives_two_cuts,a_cut_turns_wake_is_not_given_again_alone,a_cut_turns_wake_is_not_given_again_behind_a_person_prompt,a_stopped_ais_cut_mail_waits,what_was_caught_and_the_cut_mail,resume_prompt_precedes_cut_mail_while_antigravity_loads
             muse=muse_model_failure_keeps_accepted_mail,muse_deferred_peer_write_recovers_only_when_unwritten,idle_muse_exit_before_model_answer_keeps_the_peer_opener,muse_timer_waiting_for_model_person_stop,muse_timer_waiting_for_model_driver_exit,muse_timer_waiting_for_model_server_power_cuts,unwritten_external_wake_survives_stop_while_waiting,unwritten_external_wake_survives_exit_before_stop,unwritten_external_wake_survives_server_power_cut,unwritten_external_wake_survives_mixed_immediate,unwritten_external_wake_survives_mixed_parked
-            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once)
+            stopped=compaction_checkpoint_refusal_then_cold_reopen,sealed_projection_survives_cold_reopen,own_wake_during_a_boot_goes_with_the_stop,partial_start_keeps_the_bus_stopped,restart_delivers_held_mail_once,stop_all_stops_every_tab,reopening_after_stop_does_not_resume_the_cancelled_turn,codex_boot_queue_is_accepted_once,mail_put_back_after_the_tools_failed_survives_a_cut)
 
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET nexus_app_window_prax)
             include(tests/days/tests.cmake)

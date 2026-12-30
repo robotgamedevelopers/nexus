@@ -40,8 +40,8 @@ std::optional<double> instant(const JsonValue* value) {
     return std::nullopt;
 }
 
-// v1 driver.py redacted(): one line, every address and every run of 24 or more characters that could be a key replaced.
-// The manager's own redactor reads the line as well; it knows the kinds of key it was taught.
+} // namespace
+
 std::string without_keys(std::string_view text) {
     const auto space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
     const auto parts = [&](char c) { return space(c) || std::string_view("\"'<>(),;:").find(c) != std::string_view::npos; };
@@ -77,8 +77,6 @@ std::string without_keys(std::string_view text) {
     }
     return out;
 }
-
-} // namespace
 
 bool HarnessAdapter::is_grok_billing_id(const JsonValue& doc) {
     const auto id = doc.get_str("id");

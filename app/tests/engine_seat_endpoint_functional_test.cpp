@@ -419,6 +419,7 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         return true;
     };
     eng.set_child_batch_hooks(std::move(bhooks));
+    eng.give_long_answers_whole_for_test();  // these answers are to fill the connections
     // nexus_fleet here is a call with no deadline (timeout_ms 0) that runs until it is cancelled.
     std::atomic<int> endless_started{0};
     std::atomic<int> endless_cancelled{0};
@@ -1599,6 +1600,40 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         CHECK(!reset_within(p, 500));
         seps->set_fd_limit_for_test(real_limit, SEM::kFdReserve);
         for (const int fd : {p, l, cfd}) ::close(fd);
+    }
+
+    // ---- (t) The last connection of a harness that runs on ends: its AI's nexus tools are gone, and the driver is told ----
+    {
+        drivers::SessionConfig sc;
+        sc.session_id = "64";
+        sc.ai_name = "seat_a";
+        sc.harness = drivers::Harness::Antigravity;
+        sc.account = "fixture-antigravity";
+        sc.binary = "/bin/sh";
+        sc.account_home = (state_dir / "harness" / "antigravity" / "seat_a").string();
+        sc.project_dir = (root / "work" / "seat_a").string();
+        sc.include_project_tools = true;
+        CHECK(eng.drivers().create_or_update_session(sc).is_ok());
+        const auto started = eng.drivers().start_driver("64");
+        if (!started.is_ok()) std::fprintf(stderr, "start the silent-end fixture: %s\n", started.message().c_str());
+        CHECK(started.is_ok());
+        // The driver's own endpoint takes no connection by a path on Linux: one that does, for the same session.
+        drivers::DriverSessionManager::SeatMcpBinding bind;
+        auto by_path = sc;
+        by_path.harness = drivers::Harness::Claude;
+        CHECK(seps->acquire(by_path, /*admin=*/true, /*is_child=*/false, bind).is_ok());
+        if (started.is_ok()) {
+            const int first = connect_with_the_lane_done(eng, bind.mcp_socket), second = connect_unix_stream(bind.mcp_socket);
+            for (int i = 0; i < 8 && seps->active_client_count("64", false) < 2u; ++i) eng.pump_seat_endpoints();
+            CHECK(seps->active_client_count("64", false) == 2u);
+            const auto down = [&] { return eng.drivers().adapter("64")->tool_link().down(); };
+            ::close(first);
+            for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+            CHECK(seps->active_client_count("64", false) == 1u && !down());
+            ::close(second);
+            for (int i = 0; i < 8; ++i) eng.pump_seat_endpoints();
+            CHECK(seps->active_client_count("64", false) == 0u && down());
+        }
     }
 
     // ---- (e) Live Antigravity room MCP configuration uses its child endpoint ----

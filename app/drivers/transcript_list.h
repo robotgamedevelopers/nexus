@@ -28,7 +28,8 @@ public:
     TranscriptList& operator=(const TranscriptList&) = default;
     // What is moved from holds nothing, and nothing the store is known to have.
     TranscriptList(TranscriptList&& o) noexcept
-        : items_(std::move(o.items_)), same_(std::exchange(o.same_, 0)), stored_as_(std::exchange(o.stored_as_, 0)) {
+        : items_(std::move(o.items_)), same_(std::exchange(o.same_, 0)), stored_as_(std::exchange(o.stored_as_, 0)),
+          untimed_(std::exchange(o.untimed_, 0)) {
         o.items_.clear();
     }
     TranscriptList& operator=(TranscriptList&& o) noexcept {
@@ -37,6 +38,7 @@ public:
         o.items_.clear();
         same_ = std::exchange(o.same_, 0);
         stored_as_ = std::exchange(o.stored_as_, 0);
+        untimed_ = std::exchange(o.untimed_, 0);
         return *this;
     }
 
@@ -56,10 +58,12 @@ public:
     void push_back(Item item) { items_.push_back(std::move(item)); }
     void insert(const_iterator where, Item item) {
         changed(static_cast<std::size_t>(where - items_.begin()));
+        untimed_ = std::min(untimed_, static_cast<std::size_t>(where - items_.begin()));
         items_.insert(where, std::move(item));
     }
     void erase(const_iterator where) {
         changed(static_cast<std::size_t>(where - items_.begin()));
+        untimed_ = std::min(untimed_, static_cast<std::size_t>(where - items_.begin()));
         items_.erase(where);
     }
     void append_text(std::size_t i, std::string_view text) {
@@ -77,9 +81,20 @@ public:
     }
     void resize(std::size_t n) {
         changed(n);
+        untimed_ = std::min(untimed_, n);
         items_.resize(n);
     }
     void clear() { resize(0); }
+    // Every entry added since the last call has this time, unless it has one or is known to have none (Item::time_unknown).
+    // As the store is told of them, whose commit reads the session: const.
+    void time_new_entries(std::uint64_t now_ms) const {
+        for (std::size_t i = std::min(untimed_, items_.size()); i < items_.size(); ++i) {
+            if (items_[i].at_ms != 0 || items_[i].time_unknown) continue;
+            items_[i].at_ms = now_ms;
+            same_ = std::min(same_, i);
+        }
+        untimed_ = items_.size();
+    }
 
     // The entries before this one are as the store has them, if it still holds the write `stored_as` names (0: none).
     [[nodiscard]] std::size_t same() const { return same_; }
@@ -93,9 +108,10 @@ public:
 private:
     void changed(std::size_t from) { same_ = std::min(same_, from); }
 
-    Items items_;
+    mutable Items items_;
     mutable std::size_t same_ = 0;
     mutable std::uint64_t stored_as_ = 0;
+    mutable std::size_t untimed_ = 0;   // the entries before this one were looked at by time_new_entries
 };
 
 }  // namespace nexus::app::drivers
