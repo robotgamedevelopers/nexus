@@ -20,7 +20,7 @@ LABEL = "com.robotgamedevelopers.nexus-v2"   # app/engine/login_item.h kLoginIte
 
 def main():
     home = Path.home()
-    beside = home / "Applications/nexus-v2.app"  # where tools/nexus-switch puts it: nexus.app is v1's then
+    beside = Path("/Applications/nexus.app")    # where tools/nexus-switch puts it: the one in the home is v1's then
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["on", "off"])
     p.add_argument("--installed", type=Path, default=beside if beside.exists() else home / "Applications/nexus.app")

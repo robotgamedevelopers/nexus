@@ -4915,6 +4915,8 @@ Status DriverSessionManager::steer_open_turn(const std::string& session_id, std:
         if (Status ps = take_back_given(rt.snap, unspent); !ps.is_ok()) return ps;
         return refuse_size();
     }
+    // The person's is read when the tool call the AI is in ends: now (v1 driver.py preempt_person_steer).
+    if (person && end_calls_) (void)end_calls_(session_id);
     // The steer is in the driver (or waits behind the one in flight, as before). Its dispatch changes the record only
     // when a person's steer ends a peer's part of the turn (the reply sealed before it), or when it is another AI's
     // message the person sees. A refusal to save that display does not undo the bus take.
@@ -4947,6 +4949,21 @@ bool DriverSessionManager::person_waits_behind_turn(const std::string& session_i
     return std::any_of(steers.begin(), steers.end(), [&rt](const auto& s) {
         return s.person && (!rt.adapter || rt.adapter->refused_steers().count(s.steer_id) == 0);
     });
+}
+
+bool DriverSessionManager::turn_waits_on(const std::string& session_id, std::uint64_t turn) const {
+    const auto it = sessions_.find(session_id);
+    if (it == sessions_.end()) return false;
+    const Runtime& rt = it->second;
+    switch (rt.snap.config.harness) {
+        case Harness::Claude: return false;
+        case Harness::Codex: return turn == rt.snap.open_turn && rt.adapter && rt.adapter->in_own_call();
+        case Harness::Muse: return turn == rt.snap.open_turn;
+        case Harness::Antigravity:
+        case Harness::Grok:
+        case Harness::Mock: return true;
+    }
+    return true;
 }
 
 Status DriverSessionManager::stop_and_clear_queue(const std::string& session_id) {

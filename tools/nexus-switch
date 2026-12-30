@@ -3,7 +3,7 @@
 
   nexus-switch look     what can be asked while v1 runs. Nothing is changed
   nexus-switch go       v1's window and server are quit; the import reads v1's files into a new ~/.nexus-v2; what came is compared with
-                        what v1 has; and v2 is opened, from an app of its own beside v1's (~/Applications/nexus-v2.app)
+                        what v1 has; and v2 is opened, from an app of its own (/Applications/nexus.app; v1's is in ~/Applications)
 
 No file of v1's is written, moved or renamed: not its directory, its app or its login item. Whatever goes wrong is said, and v1 is opened
 again. To go back to v1 on any later day, quit v2 and open v1. `go` again takes v1 as it is then: the ~/.nexus-v2 that is there is
@@ -17,6 +17,7 @@ import fcntl
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -117,6 +118,11 @@ class Run:
             raise Stop("v2 runs: quit it first")
         if not os.path.isdir(self.app):
             raise Stop("%s is not there: build nexus_unified_client_app, nexus-engine and app_engine_import_accept" % self.app)
+        if os.path.lexists(self.place):
+            with open(self.place + "/Contents/Info.plist", "rb") as f:
+                version = str(plistlib.load(f).get("CFBundleShortVersionString"))
+            if version.split(".")[0] != "2":
+                raise Stop("%s is version %s, not v2, and is not written over" % (self.place, version))
         read = ["--from", self.v1, "--home", self.home]
         self.tool("nexus-engine", "import", "--look", *read, "--to", self.to + "-look", "--client", self.client, *self.chosen())
         for line in self.tool("nexus-engine", "import", "--check-names", *read).splitlines():
@@ -315,7 +321,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["look", "go"])
     for name, at in (("v1", h + "/.nexus/server"), ("home", h), ("client", h + "/.nexus/client"), ("to", h + "/.nexus-v2"), ("bin", ROOT + "/build-v2"),
-                     ("app", ROOT + "/build-v2/Nexus.app"), ("place", h + "/Applications/nexus-v2.app"),
+                     ("app", ROOT + "/build-v2/Nexus.app"), ("place", "/Applications/nexus.app"),
                      ("v1-app", h + "/Applications/nexus.app"), ("profile", None), ("push-guard", None)):
         p.add_argument("--" + name, default=at)
     p.add_argument("--way", action="append", default=[], help=argparse.SUPPRESS)

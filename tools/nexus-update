@@ -383,7 +383,7 @@ def apart(out):
 
 def main():
     home = Path.home()
-    beside = home / "Applications/nexus-v2.app"  # where tools/nexus-switch puts it: nexus.app is v1's then
+    beside = Path("/Applications/nexus.app")    # where tools/nexus-switch puts it: the one in the home is v1's then
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["go", "back"])
     p.add_argument("app", nargs="?", type=Path, help="go: the new app")

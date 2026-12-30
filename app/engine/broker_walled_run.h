@@ -17,6 +17,7 @@
 #include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_github.h"
 #include "app/engine/async_jobs.h"
+#include "app/engine/live_calls.h"
 #include "app/engine/walled_runner.h"
 #include "nexus/vault/types.h"
 
@@ -37,14 +38,17 @@ using BrokerSecretLookup = std::function<bool(std::string_view vault_name, vault
                                                   const broker::BrokerRunPlan& plan);
 
 // What a finished run gives the broker's finish step: the runner's words for a run that never started, was cancelled
-// or stopped; timed_out for its deadline; 128 + the signal for a program a signal ended.
+// or stopped; timed_out for its deadline; 128 + the signal for a program a signal ended. A cancelled one is a call that was
+// ended (call_ended): nothing else cancels a broker's run.
 [[nodiscard]] broker::CommandOutput broker_output_from(const WalledRunResult& r);
 
 // Looks up the plan's secrets and submits the run. True: `done` is called once with the outcome, on the loop thread.
 // False: nothing was submitted, `done` is never called, and `why` says why (a missing secret, or the runner's refusal).
+// `live`: a nexus_ssh or nexus_github run stands there while it lasts, for the person's message to end; when one waits
+// already nothing is run, and `done` is called at once. nexus_secrets exec does not, as in v1.
 bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const broker::BrokerRunPlan& plan, const BrokerSecretLookup& secrets,
-                       broker::BrokerRunDone done, std::string& why);
+                       broker::BrokerRunDone done, std::string& why, LiveCalls* live);
 
 // nexus_ssh's fleet read (row 1.12 part 4), the step before its plan: one job on the coordinator whose worker runs
 // broker::read_fleet_for (the registry through `registry_runner`, the this-machine probe, the known_hosts copy and,
@@ -52,7 +56,8 @@ bool submit_broker_run(WalledProcessRunner& runner, AsyncConnectionTag conn, con
 // server's own fixed `nova-config machine list --json` (fleet_registry_read_spec: nothing of the call's arguments is
 // in it), as v1's fleet_rows runs it outside any AI's sandbox. `done` is called once on the loop thread with the
 // snapshot; a read the coordinator ended (its deadline, a stop, a cancel) answers a snapshot that is not ok, with
-// the coordinator's words. False: nothing was submitted, `done` is never called, and `why` says why.
+// the coordinator's words. False: nothing was submitted, `done` is never called, and `why` says why. `live`: as for
+// submit_broker_run, since the call waits here first.
 struct BrokerFleetRead {
     std::shared_ptr<broker::ProcessRunner> registry_runner;
     broker::HereProbe probe;
@@ -70,6 +75,6 @@ broker::CommandOutput run_registry_read(broker::ProcessRunner& runner, broker::C
 bool submit_fleet_read(AsyncJobCoordinator& jobs, AsyncConnectionTag conn, const broker::CallerContext& caller,
                        const std::string& host, const broker::BrokerDirectory& dir,
                        const std::vector<std::string>& inherited_env, const BrokerFleetRead& with,
-                       std::function<void(broker::FleetSnapshot)> done, std::string& why);
+                       std::function<void(broker::FleetSnapshot)> done, std::string& why, LiveCalls* live);
 
 }  // namespace nexus::app::engine

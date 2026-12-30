@@ -8,6 +8,7 @@ import fcntl
 import hashlib
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -79,17 +80,18 @@ def main(engine, accept, source, scratch):
         root = Path(at).resolve()
         _end = watch(root)
         os.environ["HOME"] = str(root / "home")
-        for folder in ("bin", "home/Applications/nexus.app", "client", "built/Nexus.app/Contents", "guard/git-hooks"):
+        for folder in ("bin", "home/Applications/nexus.app", "client", "apps", "built/Nexus.app/Contents", "guard/git-hooks"):
             (root / folder).mkdir(parents=True)
         for program in (engine, accept, source / "app/tests/engine_import_accept.py"):
             shutil.copy2(program, root / "bin")
         (root / "source").symlink_to(source.resolve())
-        (root / "built/Nexus.app/Contents/app").write_text("v2")
+        (root / "built/Nexus.app/Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.0.0"}))
+        place = root / "apps/nexus.app"
         (root / "home/Applications/nexus.app/app").write_text("v1")
         subprocess.run([root / "bin/app_engine_import_accept", "fixture-live", root / "v1"], check=True, stdout=subprocess.DEVNULL)
         me = f"{sys.executable} -I {Path(__file__).resolve()} --way {root}"
         words = ["--v1", root / "v1", "--home", root / "home", "--client", root / "client", "--to", root / "v2", "--bin", root / "bin",
-                 "--push-guard", root / "guard", "--app", root / "built/Nexus.app",
+                 "--push-guard", root / "guard", "--app", root / "built/Nexus.app", "--place", place,
                  *[f"--way={name}={me} {what}" for name, what in (("quit-window", "quit"), ("stop-v1", "stop"), ("start-v1", "start"),
                                                                  ("open-v1", "open-v1"), ("open-v2", "open-v2"))]]
 
@@ -129,6 +131,13 @@ def main(engine, accept, source, scratch):
         v1_is_up()
         print("ok   a store that does not read whole is found with v1 up", flush=True)
 
+        (place / "Contents").mkdir(parents=True)
+        (place / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.0.80"}))
+        switch("go", 1, "is version 1.0.80, not v2", "Nothing was changed")
+        shutil.rmtree(place)
+        v1_is_up()
+        print("ok   an app that is not v2 is not written over", flush=True)
+
         # The import fails; then what came is not what v1 has; then v2 does not run.
         real = root / "engine"
         (root / "bin/nexus-engine").rename(real)
@@ -149,7 +158,7 @@ def main(engine, accept, source, scratch):
             switch("go", 0, "lines equal", "each in its place", "v2 runs", *(["is kept"] if again else []))
             assert held(root / "v2/store") and not held(root / "v1/store") and not held(root / "client")
             assert picture() == was, "v1 changed"
-            assert (root / "home/Applications/nexus-v2.app/Contents/app").read_text() == "v2"
+            assert (place / "Contents/Info.plist").read_bytes() == (root / "built/Nexus.app/Contents/Info.plist").read_bytes()
             wait(lambda: not (root / "v2/ais-may-start").exists(), "v2 did not take the word that its AIs may start")
             switch("go", 1, "v2 runs: quit it first") if not again else None
             wait(lambda: held(root / "v2/store"), "v2 was ended")

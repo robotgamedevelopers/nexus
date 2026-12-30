@@ -2,6 +2,7 @@
 #include "app/broker/ssh_login.h"
 
 #include "app/broker/confined_io.h"
+#include "app/broker/project_shell.h"
 #include "app/broker/ssh_fleet.h"
 #include "app/broker/ssh_job.h"
 
@@ -569,6 +570,7 @@ BrokerInfraResult finish_ssh_login(const BrokerRunPlan& plan, const CommandOutpu
     const auto answer = [&](bool ok, bool refused, std::string text) {
         return BrokerInfraResult{ok, refused, std::move(text), plan.capability, plan.target, "login", plan.domain, {}};
     };
+    if (out.call_ended) return answer(true, false, kProjectShellInterrupted);
     if (!out.spawn_error.empty()) {
         if (plan.refused_before && !plan.refused_before->empty()) return answer(false, true, *plan.refused_before);
         return answer(false, false, "SSH ERROR: " + out.spawn_error);
