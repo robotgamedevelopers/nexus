@@ -1610,10 +1610,11 @@ void test_per_endpoint_memory_bounds_line_limit_and_stalled_reader() {
         const auto started = eng.drivers().start_driver("64");
         if (!started.is_ok()) std::fprintf(stderr, "start the silent-end fixture: %s\n", started.message().c_str());
         CHECK(started.is_ok());
-        const auto* bind = eng.drivers().active_seat_mcp("64");
-        CHECK(bind != nullptr);
-        if (started.is_ok() && bind != nullptr) {
-            const int first = connect_unix_stream(bind->mcp_socket), second = connect_unix_stream(bind->mcp_socket);
+        // The driver's own endpoint takes no connection by a path on Linux: one that does, for the same session.
+        drivers::DriverSessionManager::SeatMcpBinding bind;
+        CHECK(seps->acquire(sc, /*admin=*/true, /*is_child=*/false, bind).is_ok());
+        if (started.is_ok()) {
+            const int first = connect_unix_stream(bind.mcp_socket), second = connect_unix_stream(bind.mcp_socket);
             for (int i = 0; i < 8 && seps->active_client_count("64", false) < 2u; ++i) eng.pump_seat_endpoints();
             CHECK(seps->active_client_count("64", false) == 2u);
             const auto down = [&] { return eng.drivers().adapter("64")->tool_link().down(); };
