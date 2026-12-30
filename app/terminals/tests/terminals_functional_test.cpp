@@ -374,8 +374,8 @@ void test_paste() {
     Rig r;
     const TerminalId id = r.open();
     r.window.input(id, "stty -echo raw; : > " + work + "/asked2; while [ ! -e " + work + "/while2 ]; do sleep 0.05; done;"
-                       " head -c 1000000 > /dev/null; echo read-$((6*7)); last=$(head -c 300000 | tail -c 1); stty sane;"
-                       " echo last-$last-$((6*7))\r");
+                       " head -c 1000000 > /dev/null; echo read-$((6*7)); last=$(head -c 300000 | tail -c 1);"
+                       " echo last-$last-$((6*7)); cat > /dev/null\r");     // what is left of it is not echoed over that
     CHECK(r.until([&] { return ::access((work + "/asked2").c_str(), F_OK) == 0; }));
     r.window.input(id, std::string(2500000, 'x'));
     r.window.resize(id, 190, 10);       // told of once every piece before it was taken or refused
