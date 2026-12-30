@@ -746,7 +746,7 @@ void test_harness(drivers::Harness harness, const std::string& name) {
         CHECK(all_gone(rig, pids));
         CHECK(rig.eng->running_async_job_count() == 0);
     }
-    // The person's next prompt has the tool again, in the same or a new driver.
+    { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "after stop", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
     if (!rig.eng->drivers().session(rig.sid)->driver_alive) CHECK(rig.eng->drivers().start_driver(rig.sid).is_ok());
     CHECK(rig.prompt("go on"));
     CHECK(rig.until([&]() {
@@ -756,9 +756,10 @@ void test_harness(drivers::Harness harness, const std::string& name) {
     if (rig.eng->drivers().session(rig.sid)->open_turn == 0) {
         a = rig.one("echo back");
         EXPECT(a, a.text == "Exit 0\nback\n");
-        // The driver ends with a command running: nothing of it is left.
+        { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "after echo", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
         const auto pids = start_hanging(rig, "left");
         const auto driver = rig.eng->drivers().session(rig.sid)->last_driver_pid;
+        { const auto* z = rig.eng->drivers().session(rig.sid); std::fprintf(stderr, "DBG %s %s alive %d pid %lld map %lld open %llu ends %u last_end [%s] stopped %d\n", name.c_str(), "left", z->driver_alive, (long long)z->last_driver_pid, (long long)rig.eng->drivers().driver_pid(rig.sid), (unsigned long long)z->open_turn, z->driver_ends, z->last_end.c_str(), z->stopped_by_person); }
         CHECK(driver > 1);      // and nothing else is ever signalled: 0 and -1 are whole groups of processes
         if (driver > 1) {
             (void)::kill(static_cast<pid_t>(driver), SIGKILL);
