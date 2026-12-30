@@ -11,7 +11,7 @@
 // seed_harness_login_once); the import brought its own. Nor is an imported memory moved into its AI's home (imported_memory.h): it is used where it is until the next open after.
 //
 // While it stands (UnifiedServerEngine::tick_bus) the sessions are shown and their drivers are not polled, the bus is not
-// ticked, what the person types waits in the store, and DriverSessionManager::start_driver refuses whoever asks.
+// ticked, an archived session they load opens and a new one is made (its opening prompt waits), what the person types waits in the store, and DriverSessionManager::start_driver refuses whoever asks.
 #pragma once
 
 namespace nexus::app::engine {

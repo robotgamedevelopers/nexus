@@ -216,7 +216,8 @@ void test_tools_from_a_session() {
             eng.pump_sync();
         }
         const std::string said = rig.call(eng, rig.emma, "nexus_version", {});
-        CHECK(said.substr(said.find('\n')) == (tells ? "\nclient: 2.0.1 (win-new)" : "\nclient: version not reported (win-old)"));
+        // Its public name, as its prompts show it, never the id it says hello with.
+        CHECK(has(said, tells ? "\nclient: 2.0.1 (" : "\nclient: version not reported (") && !has(said, options.client_id));
         eng.stop_sync_channel();
     }
 
