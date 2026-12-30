@@ -1096,6 +1096,8 @@ private:
         // The last start made for a turn was refused, or failed (start_gate.cpp says which); never both.
         bool start_refused = false;
         bool start_failed = false;
+        // The last prompt submitted opened no turn: its write failed, and none of it reached the driver.
+        bool prompt_unwritten = false;
         bool codex_boot_reaping = false;
         // Muse (muse_host.cpp): the check of the account that is asked (account/read, then usage/refresh), what is left to
         // ask once the session is open, the model the host runs, and the session/setModel a prompt (unsent_prompt) waits for.

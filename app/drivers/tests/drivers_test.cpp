@@ -6349,17 +6349,20 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->start_driver("h3-wf").is_ok());
 
         std::uint64_t turn = 99;
-        const Status bad = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
-        CHECK(!bad.is_ok());
+        const Status kept = mgr->submit_prompt("h3-wf", "prompt into dead pipe", &turn);
+        CHECK(kept.is_ok() && turn == 0);   // none of it was written: it waits, and goes first
         const auto snap = mgr->session("h3-wf");
         CHECK(snap != nullptr && snap->open_turn == 0);
         CHECK(snap->transcript.empty());
+        CHECK(snap->queue.size() == 1 && snap->queue.front().text == "prompt into dead pipe");
 
         host.last->fail_write = false;
-        std::uint64_t ok_turn = 0;
+        std::uint64_t ok_turn = 99;
         CHECK(mgr->submit_prompt("h3-wf", "recovered prompt", &ok_turn).is_ok());
-        CHECK(ok_turn == 1);
+        CHECK(ok_turn == 0);
         CHECK(mgr->session("h3-wf")->open_turn == 1);
+        CHECK(mgr->session("h3-wf")->transcript.back().text == "prompt into dead pipe");
+        CHECK(mgr->session("h3-wf")->queue.size() == 1 && mgr->session("h3-wf")->queue.front().text == "recovered prompt");
     }
 
     // 3. [RED-FIRST Item 1] Per-harness cap: Mock (nexus protocol) MUST refuse >1 MiB (docs/driver-protocol.md)!
@@ -6523,9 +6526,9 @@ void test_h3_large_prompt_and_write_failure_rollback() {
         CHECK(mgr->poll_session("h3-agy", 0, 1).is_ok());
         CHECK(mgr->session("h3-agy")->vendor_session_id == "h3-agy-root");
 
-        const Status bad = mgr->submit_prompt("h3-agy", "will fail write");
-        CHECK(!bad.is_ok());
-        // In-memory snapshot rolled back:
+        CHECK(mgr->submit_prompt("h3-agy", "will fail write").is_ok());
+        // In-memory snapshot rolled back, and the prompt waits:
+        CHECK(mgr->session("h3-agy")->queue.size() == 1);
         CHECK(mgr->session("h3-agy")->open_turn == 0);
         CHECK(mgr->session("h3-agy")->next_turn == 1);
         CHECK(mgr->session("h3-agy")->transcript.empty());
@@ -6711,18 +6714,26 @@ public:
         ++*attempts_;
         if (*fail_) return {Status::failed("simulated EPIPE"), *definitely_unwritten_};
         written.emplace_back(line);
+        if (all != nullptr) all->emplace_back(line);
         return {Status::ok()};
     }
     Status close_stdin() override { return Status::ok(); }
     Status read_lines(int, std::vector<std::string>& lines_out, bool& eof_out) override {
         lines_out.clear();
-        eof_out = false;
+        eof_out = ended;
         return Status::ok();
     }
-    ProcessExit poll_exit() override { return {}; }
+    ProcessExit poll_exit() override {
+        ProcessExit ex;
+        ex.exited = ended;
+        if (ended) ex.status = 1;
+        return ex;
+    }
     Status terminate(bool) override { return Status::ok(); }
     std::int64_t pid() const override { return 4747; }
     std::vector<std::string> written;
+    std::vector<std::string>* all = nullptr;    // the host's, over every driver it started
+    bool ended = false;     // the process has gone; the server learns it at its next poll
 
 private:
     const bool* fail_;
@@ -6736,8 +6747,10 @@ public:
     bool writes_definitely_unwritten = true;
     int write_attempts = 0;  // every write_line, failed or not: one try per event, never a hot loop
     ScriptedHandle* last = nullptr;
+    std::vector<std::string> written;
     Status spawn(const HarnessLaunchSpec&, const std::vector<int>&, std::unique_ptr<ProcessHandle>& out) override {
         auto h = std::make_unique<ScriptedHandle>(&fail_writes, &write_attempts, &writes_definitely_unwritten);
+        h->all = &written;
         last = h.get();
         out = std::move(h);
         return Status::ok();
@@ -6889,7 +6902,7 @@ void test_terminal_projection_persists_until_next_turn() {
     };
     shown();
     host.fail_writes = true;
-    CHECK(!mgr->submit_prompt("terminal", "fails before delivery").is_ok());
+    CHECK(mgr->submit_prompt("terminal", "fails before delivery").is_ok());   // kept for the next event
     shown();
     host.fail_writes = false;
     CHECK(mgr->submit_prompt("terminal", "next turn").is_ok());
@@ -7105,8 +7118,8 @@ void test_pr1280_failed_open_keeps_queue_steers_and_no_phantom() {
         CHECK(r.snap().delivered_steers.size() == 1);
         const std::uint64_t delivered = r.snap().delivered_steers.front();
         r.host.fail_writes = true;
-        CHECK(!r.mgr->submit_prompt("s", "second").is_ok());
-        CHECK(r.snap().open_turn == 0);
+        CHECK(r.mgr->submit_prompt("s", "second").is_ok());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.size() == 1);
         CHECK(r.snap().delivered_steers.size() == 1 && r.snap().delivered_steers.front() == delivered);
         CHECK(r.mgr->adapter("s")->delivered_steers().size() == 1);
     }
@@ -7218,6 +7231,45 @@ void test_direct_queued_write_requires_evidence_to_retry() {
             CHECK(r.host.last->written.back().find(later) != std::string::npos);
         }
         CHECK(r.snap().queue.empty());
+    }
+}
+
+// The person writes to an idle AI whose driver has just died, before the server has looked. When none of it was written, the
+// next driver takes it, once; when some of it may have been, it stands in the transcript with that said, and never goes again.
+void test_a_prompt_to_a_driver_just_dead_is_kept() {
+    constexpr const char* words = "written to a driver that is gone";
+    for (const bool definitely_unwritten : {true, false}) {
+        pr1280::Rig r("/just-dead", Harness::Mock);
+        CHECK(r.mgr->submit_prompt("s", "open a turn").is_ok());
+        CHECK(r.feed(pr1280::mock_done(1), 1000).is_ok());
+        CHECK(r.snap().open_turn == 0 && r.snap().queue.empty());
+        const auto shown = [&] {
+            return std::count_if(r.snap().transcript.begin(), r.snap().transcript.end(),
+                                 [&](const auto& entry) { return entry.text == words; });
+        };
+        const int attempts = r.host.write_attempts;
+        r.host.last->ended = true;
+        r.host.fail_writes = true;
+        r.host.writes_definitely_unwritten = definitely_unwritten;
+        std::uint64_t turn = 77;
+        bool uncertain = false;
+        const Status said = r.mgr->submit_prompt("s", words, &turn, false, 2000, std::nullopt, &uncertain);
+        CHECK(r.host.write_attempts == attempts + 1 && r.snap().open_turn == 0);
+        CHECK(said.is_ok() && uncertain == !definitely_unwritten);
+        const std::deque<std::string> waits = definitely_unwritten ? std::deque<std::string>{words} : std::deque<std::string>{};
+        CHECK(r.stored_queue() == waits);
+        CHECK(pr1280::has_notice(r.snap(), "simulated EPIPE") == !definitely_unwritten);
+        CHECK(shown() == (definitely_unwritten ? 0 : 1));
+
+        r.host.fail_writes = false;
+        std::size_t given = 0;
+        for (std::uint64_t now = 3000; now < 60000; now += 1000) {
+            CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+            if (r.snap().open_turn != 0) CHECK(r.feed(pr1280::mock_done(r.snap().open_turn), now).is_ok());
+        }
+        for (const auto& line : r.host.written) given += line.find(words) != std::string::npos ? 1u : 0u;
+        CHECK(given == (definitely_unwritten ? 1u : 0u));
+        CHECK(shown() == 1 && r.snap().queue.empty());
     }
 }
 
@@ -11167,6 +11219,7 @@ int main(int argc, char** argv) {
         test_driver_terminal_outcomes_project_matching_turn();
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
         test_direct_queued_write_requires_evidence_to_retry();
+        test_a_prompt_to_a_driver_just_dead_is_kept();
         test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();
