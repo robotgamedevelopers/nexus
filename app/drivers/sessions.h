@@ -277,8 +277,9 @@ struct SessionSnapshot {
         std::uint64_t turn = 0;
         std::string text;
         bool peer = false;
-        // When it was stored, in ms of the server's wall clock; 0: not known. Set by the importer (row 5.3) from v1's
-        // entry time (v1.0.80 src/store/store.h Entry::at_ms) and kept by every later write of the record.
+        // When it was first stored, in ms of the server's wall clock; 0: not known. Set by the commit that stores it first
+        // (SessionRecords::commit), as v1's Hub::storeCommit does, or by the importer (row 5.3) from v1's entry time
+        // (v1.0.80 src/store/store.h Entry::at_ms), and kept by every later write of the record. No window is told it.
         std::uint64_t at_ms = 0;
         bool continues = false;     // AiText that goes on the block of the AiText before it, cut there by a message
         // Of a Notice, as v1's: it answers the person's own command or act; it says the context was compacted; where
@@ -291,6 +292,7 @@ struct SessionSnapshot {
         // lookup is.
         std::uint64_t usage_card = 0;
         Harness usage_harness = Harness::Mock;  // of a usage card: whose it is, for its lines (format_usage_report)
+        bool time_unknown = false;  // read from a record that has no time for it: none is made up. In memory only
     };
     TranscriptList<TranscriptItem> transcript;
     // Moves with every message applied and every save: a reader that saw this number and the lengths has seen the texts

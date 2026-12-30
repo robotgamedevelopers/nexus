@@ -398,6 +398,7 @@ SessionSnapshot::TranscriptItem transcript_item_of(const JsonValue& item) {
     ti.text = item.get_str("text").value_or("");
     ti.peer = item.get_bool("peer").value_or(false);
     ti.at_ms = item.get_u64("at_ms").value_or(0);
+    ti.time_unknown = ti.at_ms == 0;
     ti.continues = item.get_bool("continues").value_or(false);
     ti.answer = item.get_bool("answer").value_or(false);
     ti.compaction = item.get_bool("compaction").value_or(false);
@@ -1517,8 +1518,10 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
         } else if (cut.tail.find_first_not_of(" \t\r\n") != std::string::npos) {
             auto notice = transcript.begin() + cut.notice_index;
             const auto turn = notice == transcript.end() ? rt.snap.open_turn : notice->turn;
+            // Said before the notice, so no later than it.
+            const auto at_ms = notice == transcript.end() ? 0 : notice->at_ms;
             transcript.insert(notice, SessionSnapshot::TranscriptItem{
-                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer});
+                SessionSnapshot::TranscriptItem::Kind::AiText, turn, std::move(cut.tail), cut.peer, at_ms});
             rt.output_checkpoint_before = transcript.stored_as();
             for (auto& pending : cuts) ++pending.notice_index;
             rt.snap.growing_continuing = true;
@@ -1536,7 +1539,7 @@ void DriverSessionManager::append_redacted_text(Runtime& rt, std::string_view te
 DriverSessionManager::DriverSessionManager(store::Store& store, ProcessHost& host, std::string server_guid,
                                            std::string server_home, DriverFaultToggles faults)
     : store_(store),
-      records_(store),
+      records_(store, SessionRecords::kPieceBytes, &last_now_ms_),
       host_(host),
       server_guid_(std::move(server_guid)),
       server_home_(std::move(server_home)),
