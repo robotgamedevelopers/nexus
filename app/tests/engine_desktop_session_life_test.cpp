@@ -679,7 +679,7 @@ void a_long_one_is_handed_over(const char* root) {
     require(!next.transcript_for_session(sid).has_unread_tail() && next.transcript_for_session(sid).scroll_y() == 120.0f, "nothing of it is unread");
 }
 
-// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear.
+// /new, with a name after it, and /close, which asks nothing; on the AI's last session it is /clear, and /close confirm is not.
 void typed_new_and_close(const char* root) {
     Rig r(root);
     const auto first = r.shown();
@@ -713,6 +713,11 @@ void typed_new_and_close(const char* root) {
     r.press(kEnter);
     require(r.desktop->pump_until([&] { return r.snap(first).transcript.empty(); }), "the only one is cleared");
     require(r.is_open(first) && r.open_sessions().size() == 1, "and stays, too");
+    // /close confirm closes it, and a fresh one is in view.
+    r.type("/close confirm");
+    r.press(kEnter);
+    require(r.desktop->pump_until([&] { return !r.is_open(first) && r.shown() != first && r.shown() != 0; }), "the only one is closed");
+    require(r.open_sessions().size() == 1 && r.draft(r.shown()).text.empty(), "for a fresh one");
 }
 
 // Command-N: a session like the one in view, not like the AI's first, shown in its tab, its AI sent the opening the game
