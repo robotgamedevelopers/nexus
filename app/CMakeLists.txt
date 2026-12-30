@@ -3152,7 +3152,7 @@ if(NEXUS_UNIFIED_ENGINE)
             endforeach()
             foreach(seed IN ITEMS 1 2 3 4)  # an odd one's calls are ended at every place, an even one's stopped there
                 engine_tlc(app_engine_tlc_project_shell_trace_${seed} EngineProjectShellTrace EngineProjectShellTrace.cfg
-                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 250)
+                           pass WALK app_engine_project_shell_walk DATA EngineProjectShellTraceData SEED ${seed} STEPS 450)
             endforeach()
             # The connections of walled AIs' git (GitGateway, GitGrant): the model with its liveness, four reversed
             # witnesses, the walk over real connections at three seeds, and its two reversed walks.
