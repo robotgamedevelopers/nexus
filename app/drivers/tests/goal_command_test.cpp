@@ -52,6 +52,7 @@ struct Rig {
     std::function<void(std::string_view)> on_line;      // as the driver is given it
 
     explicit Rig(Harness harness, const char* home = nullptr) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this, harness](std::string_view line) -> std::vector<std::string> {
             lines.emplace_back(line);
             if (on_line) on_line(line);

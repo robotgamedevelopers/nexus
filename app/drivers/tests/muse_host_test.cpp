@@ -150,6 +150,7 @@ struct Rig {
 
     explicit Rig(const std::string& model = "", bool tools = false, bool write_evidence = false) {
         host.use_evidence_handle = write_evidence;
+        host.ends_on_eof = true;
         host.set_reply_handler([this](std::string_view line) {
             JsonValue v;
             CHECK(parse_json(line, v).is_ok());
@@ -631,6 +632,7 @@ void restart_keeps_the_prompt_waiting_for_the_model(bool power_cut) {
             r.mem.kill();
         } else {
             bool stopping = false;
+            r.host.ends_on_eof = false;     // it has an answer to write first
             r.mgr->end_drivers([&] { return r.now; }, [&](int ms) {
                 r.now += static_cast<std::uint64_t>(ms);
                 if (stopping) return;

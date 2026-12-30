@@ -37,6 +37,7 @@ struct Rig {
     std::uint64_t now = 1000;
 
     explicit Rig(Harness harness) : h(harness) {
+        host.ends_on_eof = true;
         host.set_reply_handler([this](std::string_view line) {
             written.emplace_back(line);
             return std::vector<std::string>{};

@@ -139,7 +139,6 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
 
     explicit Rig(bool with_wall = true) {
-        host.ends_on_eof = false;   // `ends` says when a driver goes
         host.set_reply_handler([this](std::string_view line) {
             written.push_back(Written{host.spawned_specs().size(), std::string(line)});
             return std::vector<std::string>{};
@@ -1267,6 +1266,7 @@ void test_server_stop_records_accepted_force_stop() {
         CHECK(r.mgr->poll_session("idle", 0, 2).is_ok());
         CHECK(r.mgr->session("idle")->open_turn == 0);
         CHECK(r.mgr->submit_prompt("active", "still working", &turn, false, 3).is_ok());
+        r.ends.ends_on_close = false;
         r.ends.ignore_term = true;
         r.ends.delay_force_exit = true;
         r.ends.refuse_force = !force_accepted;
@@ -1305,6 +1305,7 @@ void test_refused_force_preserves_live_driver_on_both_shutdown_paths() {
         const auto pid = r.mgr->driver_pid("idle");
         CHECK(pid > 0 && r.mgr->session("idle")->open_turn == 0);
 
+        r.ends.ends_on_close = false;
         r.ends.ignore_term = true;
         r.ends.refuse_force = true;
         if (ordered) {

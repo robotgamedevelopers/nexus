@@ -153,8 +153,9 @@ public:
 
     // A driver that outlives its SIGTERM and ends only by SIGKILL.
     bool ignore_term = false;
-    // A driver whose input is closed ends by itself with status 0, as every harness does. False: one that has more to do.
-    bool ends_on_eof = true;
+    // A driver whose input is closed ends by itself with status 0, as a harness does with nothing left to do. False: it
+    // takes its seconds, to the SIGTERM.
+    bool ends_on_eof = false;
 
     // The process table tests and walks give it. A signal is recorded and answered by on_signal, which may change the
     // table; with none set, SIGTERM and SIGKILL both end what they hit.

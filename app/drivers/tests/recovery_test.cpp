@@ -294,6 +294,7 @@ void a_hung_stop_ends_the_driver() {
     CHECK(!s.snap().driver_alive && s.snap().stopped_by_person && s.refusing.tries == 1);
     // One that ends its turn in time is not forced: it ends as at every stop, and the next prompt has a fresh one.
     ServerRig u(Harness::Mock);
+    u.host.ends_on_eof = true;
     prompt(u, "work", 10'000);
     CHECK(u.mgr->blank_slate("s").is_ok() && u.say(done(u, proto::Outcome::Stopped), 19'000));
     prompt(u, "next", 19'001);
@@ -307,6 +308,7 @@ void a_stop_takes_background_work_with_the_driver() {
     for (const bool already_idle : {false, true}) {
         for (const bool next : {false, true}) {
             ServerRig r(Harness::Mock);
+            r.host.ends_on_eof = true;
             prompt(r, "work", 10'000);
             CHECK(r.say(children(1), 10'100));
             if (already_idle) CHECK(r.say(done(r), 10'200));

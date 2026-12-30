@@ -191,9 +191,10 @@ void test_a_stop_ends_every_child() {
     (void)r.submit(6);
     r.poll(4);
     CHECK(r.mgr->session("1")->child_count == 4 && r.host.running() == 5);
+    r.host.ends_on_eof = true;
     CHECK(r.mgr->blank_slate("1").is_ok());
     r.poll(3);
-    CHECK(r.mgr->session("1")->child_count == 0 && r.host.running() == 1);
+    CHECK(r.mgr->session("1")->child_count == 0 && r.host.running() == 0);      // and the AI's own driver, idle, ends too
     for (const char* t : {"t1", "t4", "t6"}) CHECK(r.state(t) == TaskState::Cancelled && r.reason(t) == "stopped by user");
     CHECK(r.host.spawned_specs().size() == 5);
 }
@@ -204,12 +205,13 @@ void test_a_worker_that_will_not_go_is_killed() {
     (void)r.submit(1);
     r.poll(2);
     r.host.ignore_term = true;
+    r.host.ends_on_eof = true;
     CHECK(r.mgr->blank_slate("1").is_ok());
     r.poll(2);
-    CHECK(r.host.running() == 2);
+    CHECK(r.host.running() == 1);       // the worker; the AI's own driver is gone
     r.now += 2000;
     r.poll();
-    CHECK(r.host.running() == 1);
+    CHECK(r.host.running() == 0);
     r.host.ignore_term = false;
 }
 

@@ -140,6 +140,7 @@ enum class LaterWork { None, Foreground, NewChild };
 void a_cancelled_child_ends_with_its_turn(bool shutdown, LaterWork later) {
     ServerRig r(Harness::Mock);
     CHECK(r.ok);
+    r.host.ends_on_eof = true;
     std::uint64_t turn = 0;
     CHECK(r.mgr->submit_prompt("s", "start an agent", &turn, false, 2000).is_ok());
     proto::ChildAgents ca;
