@@ -447,6 +447,18 @@ void names_of_credentials() {
     with(tables + "\"default\":{\"github\":\"team\"},\"ais\":{\"birch\":{\"github\":\"odd\"}}}",
          "nexus-config/credentials.json names what stands there for a secret's name (not repeated) for birch (GitHub login odd)" + after, "ghp_");
 
+    // A mailbox, a bot and an account whose secret v1 lacks are said before the import too.
+    put(v1 + "/nexus-config/credentials.json",
+        "{\"mail\":{\"box\":{\"secret\":\"MOX_LOST\"}},\"discord\":{\"bot\":{\"secret\":\"DISCORD_LOST\"}},\"bsky\":{\"sky\":{\"secret\":\"BSKY_LOST\"}},"
+        "\"ais\":{\"birch\":{\"mail\":\"box\",\"discord\":\"bot\",\"bsky\":\"sky\"}}}");
+    std::vector<std::string> lacking;
+    const Status none_there = check_secret_names(v1, home, lacking);
+    check(none_there.ok() && lacking.size() == 3, "three services without a secret in v1: " + std::to_string(lacking.size()) + none_there.message);
+    for (const char* service : {"mail", "discord", "bsky"}) {
+        check(std::any_of(lacking.begin(), lacking.end(), [&](const std::string& l) { return l.find(std::string("birch's ") + service + " entry") == 0; }),
+              std::string(service) + " is named with its AI");
+    }
+
     // One v1 has and the vault would not.
     std::vector<std::string> lines;
     const std::vector<CredentialName> names = {{"alder", "GitHub login team", "GARDEN_TOKEN", "server", true},
