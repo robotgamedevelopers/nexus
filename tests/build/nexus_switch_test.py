@@ -123,7 +123,7 @@ def main(engine, accept, source, scratch):
         whole = (root / "v1/store/snapshot").read_bytes()
         stamp = (root / "v1/store/snapshot").stat()
         (root / "v1/store/snapshot").write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
-        assert "server: stop" not in switch("go", 1) and held(root / "v1/store") and held(root / "client"), "v1 was ended"
+        assert "server: stop" not in switch("go", 1, "Nothing was changed") and held(root / "v1/store") and held(root / "client"), "v1 was ended"
         (root / "v1/store/snapshot").write_bytes(whole)
         os.utime(root / "v1/store/snapshot", ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         v1_is_up()

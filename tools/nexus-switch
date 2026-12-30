@@ -288,8 +288,6 @@ class Run:
             raise Stop("v2 was opened and does not run")
 
     def go(self):
-        say("look, with v1 as it is:")
-        self.look()
         os.makedirs(self.log, mode=0o700, exist_ok=True)
         try:
             self.quit_v1()
@@ -327,13 +325,14 @@ def main():
     a.push_guard = a.push_guard or (kept + "/push-guard" if os.path.isdir(kept + "/push-guard") else None)
     os.umask(0o077)
     run = Run(a)
-    if a.verb == "go":
-        return run.go()
+    say("look, with v1 as it is:")
     try:
         run.look()
     except Stop as e:
-        say("IN THE WAY: %s" % e)
+        say("STOPPED: %s\nNothing was changed, and v1 is as it was." % e)
         return 1
+    if a.verb == "go":
+        return run.go()
     say("nothing is in the way of `go`")
     return 0
 
