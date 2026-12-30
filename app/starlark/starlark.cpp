@@ -1380,6 +1380,27 @@ ReloadResult StarlarkHost::reload_game_tree_if_changed(
     return res;
 }
 
+StarlarkHost::GameTrees StarlarkHost::game_trees() {
+    // A digest is the tree itself: "v1:", then each module's name and its text, each with a NUL after it.
+    const auto modules = [](const std::string& digest) {
+        std::map<std::string, std::string> out;
+        for (std::size_t at = 3; at < digest.size();) {
+            const auto name = digest.find('\0', at);
+            const auto text = name == std::string::npos ? name : digest.find('\0', name + 1);
+            if (text == std::string::npos) return std::map<std::string, std::string>{};
+            out[digest.substr(at, name - at)] = digest.substr(name + 1, text - name - 1);
+            at = text + 1;
+        }
+        return out;
+    };
+    std::lock_guard<std::mutex> lock(reload_mu_);
+    GameTrees trees;
+    if (last_loaded_digest_) trees.in_use = modules(*last_loaded_digest_);
+    std::lock_guard<std::mutex> live_lock(live_mu_);
+    if (rejected_game_tree_ && !last_error_.empty() && last_error_ == rejected_game_tree_->error) trees.refused = modules(rejected_game_tree_->digest);
+    return trees;
+}
+
 ReloadResult StarlarkHost::load_from_directory(
     const std::string& dir_path,
     const std::vector<std::string>& prelude_dirs,

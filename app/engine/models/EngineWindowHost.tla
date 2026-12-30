@@ -5,7 +5,7 @@
 \* window is locked. A settings layer may be one nothing draws with ("bad"): the frame is then asked for once more, with
 \* the last that drew. The state's tab is one the view draws ("a"), one the view fails on, or whose tree the engine
 \* refuses ("bad"). A paint calls the game only when what it is called with changed; a failure leaves the last good
-\* window with a line that says so; and a locked window never falls back to it, for it names a tab. The painter may fail
+\* window, known for one that is old (`line`; the log says why, the person's window nothing); and a locked window never falls back to it, for it names a tab. The painter may fail
 \* to draw a tree it took: an open card is then the hand-drawn window's, so that none has input unseen.
 EXTENDS Naturals, Sequences
 
@@ -49,7 +49,7 @@ Edit(s) == live' = s /\ broken' = FALSE /\ edited' = TRUE /\ Step(IF s = 1 THEN 
 BreakScript == broken' = TRUE /\ Step("break") /\ Kept /\ UNCHANGED <<locked, tab, live, setting, edited>>
 SetSetting(s) == setting' = s /\ Step("setting_" \o s) /\ Kept /\ UNCHANGED <<locked, tab, live, broken, edited>>
 
-\* The last good window, with the line, or nothing where there is none. A locked window keeps none of it.
+\* The last good window, known for old, or nothing where there is none. A locked window keeps none of it.
 Fallback ==
     IF locked /\ Bug # "locked_fallback"
     THEN shown' = Nothing /\ drawable' = FALSE
@@ -94,7 +94,7 @@ StillIsFree == calls > 0 => changed
 KeepsTheWindow == (op = "paint" /\ ~locked /\ good.kind = "view") => drawn
 \* What a locked window draws is the lock.
 LockedNamesNothing == (op = "paint" /\ locked) => shown.kind = (IF drawn THEN "lock" ELSE "none")
-\* What an unlocked window draws is the state as it is, or says that it is not.
+\* What an unlocked window draws is the state as it is, or is known not to be.
 SaysWhenItIsOld ==
     (op = "paint" /\ ~locked /\ drawn) => (shown.line \/ (shown.tab = tab /\ shown.live = live /\ ~broken))
 \* A card is the painter's only where its last frame was drawn.

@@ -194,10 +194,13 @@ if(TARGET nexus_app_starlark)
     target_compile_options(app_window_settings_test PRIVATE ${test_warnings})
     foreach(part RANGE 0 3)
         add_test(NAME app_window_settings_test_${part} COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 4)
+        set_tests_properties(app_window_settings_test_${part} PROPERTIES LABELS unit TIMEOUT 60)
+    endforeach()
+    # And some six hundred settings, each asked of all the engine asks for: a third of a second of work a setting, so in twelve.
+    foreach(part RANGE 0 11)
         add_test(NAME app_window_settings_apply_test_${part}
-            COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 4 applies)
-        set_tests_properties(app_window_settings_test_${part} app_window_settings_apply_test_${part}
-            PROPERTIES LABELS unit TIMEOUT 60)
+            COMMAND app_window_settings_test ${PROJECT_SOURCE_DIR}/.. ${part} 12 applies)
+        set_tests_properties(app_window_settings_apply_test_${part} PROPERTIES LABELS unit TIMEOUT 60)
     endforeach()
 endif()
 

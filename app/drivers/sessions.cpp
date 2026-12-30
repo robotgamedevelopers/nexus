@@ -4116,8 +4116,10 @@ Status DriverSessionManager::keep_refused_prompt(Runtime& rt, std::string_view p
         say_start_refused(rt, why);
     } else if (auto& mine = first ? rt.snap.queue.front() : rt.snap.queue.back(); !mine.shown) {
         // In the conversation at once, as v1 has it: a stop takes it out of the queue, and the words are still there.
+        // Codex takes a goal command outside any turn.
+        const bool no_turn = mine.command && rt.snap.config.harness == Harness::Codex;
         rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                     rt.snap.next_turn, mine.text});
+                                                                     no_turn ? 0 : rt.snap.next_turn, mine.text});
         mine.shown = true;
         if (!mine.command && mine.text != rt.snap.goal && !note_first_person_name(store_, rt.snap, mine.text).is_ok()) {
             std::fprintf(stderr, "nexus drivers[%s]: could not keep the prompt session name\n",
@@ -6463,6 +6465,8 @@ Status DriverSessionManager::poll_driver(Runtime& rt, const std::string& session
         std::vector<proto::DriverMessage> evs;
         Status fs = rt.adapter->feed_vendor_line(ln, begun_turn(rt), evs, now_ms, rt.read_predates_prompt(),
                                                  rt.snap.stopped_children);
+        for (const auto& edit : rt.adapter->take_file_edits())
+            if (script_edited_) script_edited_(rt.snap.config.ai_name, edit);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
         write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process(),
@@ -7527,6 +7531,8 @@ Status DriverSessionManager::feed_raw_chunk(const std::string& session_id, proto
         evs.clear();
         Status fs = rt.adapter->feed_vendor_line(line, begun_turn(rt), evs, now_ms, rt.read_predates_prompt(),
                                                  rt.snap.stopped_children);
+        for (const auto& edit : rt.adapter->take_file_edits())
+            if (script_edited_) script_edited_(rt.snap.config.ai_name, edit);
         dispatch_hook_calls(session_id, rt);
         // A previous line can retire the host without releasing its handle. Drain replies without writing to it.
         write_agent_replies(session_id, *rt.adapter, rt.closing_since_ms ? nullptr : same_process(),
