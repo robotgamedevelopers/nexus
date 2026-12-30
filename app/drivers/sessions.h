@@ -1193,6 +1193,12 @@ private:
             std::uint32_t goal_waits = 0;       // how many it has and has not answered
             bool goal_clears = false;           // a clear is among them
             bool codex_asked = false;           // Codex was asked to set one and has said nothing of its goal since
+            // The last goal command Codex was written, until it has refused or cleared the goal or begun to work at it: it opens
+            // no turn that would keep it, and a driver ended before that gives it back (put_back_goal). And the turn it was
+            // written into; 0: outside any.
+            std::string codex_command = {};
+            std::uint64_t codex_command_turn = 0;
+            bool codex_command_answered = false;    // the thread holds the goal
             std::string first = {};             // with none chosen, the model this driver runs on: the first it was offered
             std::string given = {};             // Claude: the model it was last given, by its own value; empty: none
             // Grok, Antigravity: the choice as the turn opened, which is what the session is told for it; a later one is the
@@ -1415,6 +1421,9 @@ private:
     // What the turn that just ended was asked, first in the queue again, to go on with where it was cut. The mail that
     // opened it keeps its attempt (opening_give), so that a server's end in the next turn has the bus give it again.
     void put_back_request(Runtime& rt, std::uint64_t turn, std::uint64_t opening_give) const;
+    // Codex's goal command that came to nothing, in the queue again as it was sent: first, or behind what the turn it was
+    // written into was asked (failed_turn).
+    void put_back_goal(Runtime& rt, std::uint64_t failed_turn) const;
     static bool release_limit(SessionSnapshot& snap);
     static void model_chosen(SessionSnapshot& snap);
     void pin(SessionSnapshot& snap, bool pinned) const;

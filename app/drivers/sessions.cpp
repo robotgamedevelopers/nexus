@@ -5314,6 +5314,7 @@ Status DriverSessionManager::adopt_own_turn(Runtime& rt, std::string prompt, std
         }
         return os;
     }
+    rt.settings.codex_command.clear();  // Codex works at the goal: the turn has it
     return replay_own_lines(rt, held, now_ms);
 }
 
@@ -6086,7 +6087,10 @@ Status DriverSessionManager::apply_driver_message_unflushed(Runtime& rt, const p
         } else if (failed_turn != 0) {
             rt.snap.limit = {};
         }
-        if (no_tools && failed_turn != 0 && !stopped_turn && !retry_or_unbegun) put_back_request(rt, failed_turn, opening_give);
+        if (no_tools && !stopped_turn) {
+            if (failed_turn != 0 && !retry_or_unbegun) put_back_request(rt, failed_turn, opening_give);
+            put_back_goal(rt, failed_turn);
+        }
         rt.snap.turn_gives.clear();
         rt.snap.unwritten_turn_gives.clear();
         settle_ended_turn(rt);

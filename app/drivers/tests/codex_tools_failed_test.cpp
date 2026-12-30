@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +38,7 @@ struct Rig : rpc_rig::Rig {
             return f.id == "toolbox_failed" ? "Ada's tools are unavailable. " + f.cause : std::string();
         });
     }
+    std::function<void(std::string_view)>& goals = on_line;
     std::size_t entries(Kind kind, const std::string& words) const {
         std::size_t n = 0;
         for (const auto& t : snap().transcript) n += t.kind == kind && t.text.rfind(words, 0) == 0;
@@ -142,6 +144,66 @@ void test_while_the_thread_opens() {
     CHECK(prompts.size() == 1 && prompts[0].find("water the roses") != std::string::npos && r.snap().open_turn != 0);
 }
 
+// A /goal of Codex's opens no turn: written, and its tools fail before Codex works at it, it goes back as a prompt does.
+void test_a_goal_goes_back() {
+    std::size_t written = 0;
+    const auto count = [&](Rig& r) {
+        r.goals = [&](std::string_view line) { written += line.find(R"("objective":"win")") != std::string_view::npos; };
+        written = 0;
+    };
+    const std::string kSet = R"(,"result":{"goal":{"threadId":"root","objective":"win","status":"active","createdAt":1,"updatedAt":1,"timeUsedSeconds":0,"tokensUsed":0}}})";
+    for (const bool answered : {false, true}) {
+        Rig r(answered ? "codex-tools-goal-held" : "codex-tools-goal");
+        count(r);
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok() && written == 1 && r.snap().open_turn == 0);
+        CHECK(r.snap().queue.empty());
+        if (answered) CHECK(r.say(R"({"id":)" + r.goal_id + kSet) && r.snap().goal == "win");
+        CHECK(r.say(status("nexus", "root", "failed")));
+        CHECK(r.entries(Kind::Notice, kTold) == 1);
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "/goal win" && r.snap().queue[0].command && r.snap().queue[0].shown);
+        for (int i = 0; i < 40 && written < 2; ++i) CHECK((r.now += 1000) && r.poll());
+        CHECK(written == 2 && r.snap().queue.empty() && r.entries(Kind::UserPrompt, "/goal win") == 1 && r.starts.empty());
+        // Codex works at it: a failure from here on is that turn's, whose goal the thread holds.
+        CHECK(r.say(R"({"id":)" + r.goal_id + kSet) && r.say(r.started("own")) && r.poll());
+        CHECK(r.snap().open_turn != 0 && r.snap().open_turn_is_wake);
+        CHECK(r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.size() == 1 && r.snap().queue[0].text == "The session was interrupted. Please continue");
+    }
+    {   // each fresh driver fails: held after so many, and the next prompt sends it first
+        Rig r("codex-tools-goal-always");
+        count(r);
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok());
+        for (std::size_t n = 1; n <= 10; ++n) {
+            for (int i = 0; i < 400 && written < n; ++i) CHECK((r.now += 1000) && r.poll());
+            if (written < n) break;
+            CHECK(r.say(status("nexus", "root", "failed")));
+        }
+        CHECK(written == 3 && r.snap().starts_held && r.snap().queue.size() == 1 && r.snap().queue[0].command);
+        CHECK(r.submit("water the roses", false));
+        r.until_starts(1);
+        CHECK(written == 4 && r.starts.size() == 1 && r.starts[0].text.find("water the roses") != std::string::npos);
+    }
+    {   // in a turn: behind what the turn was asked
+        Rig r("codex-tools-goal-turn");
+        count(r);
+        CHECK(r.submit("water the roses", false));
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok() && written == 1);
+        CHECK(r.say(status("nexus", "root", "failed")));
+        CHECK(r.snap().queue.size() == 2 && r.snap().queue[0].text == "water the roses" && r.snap().queue[1].text == "/goal win");
+    }
+    for (const bool before : {true, false}) {   // the person's stop ends it, as it does a prompt
+        Rig r(before ? "codex-tools-goal-stop" : "codex-tools-goal-stopped");
+        count(r);
+        CHECK(r.mgr->set_goal("s", "win", 300'000, r.now += 10).is_ok());
+        if (before) CHECK(r.mgr->blank_slate("s").is_ok());
+        CHECK(r.say(status("nexus", "root", "failed")));
+        if (!before) CHECK(r.mgr->blank_slate("s").is_ok());
+        CHECK(r.snap().queue.empty());
+        for (int i = 0; i < 60; ++i) CHECK((r.now += 1000) && r.poll());
+        CHECK(written == 1 && r.starts.empty());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -150,6 +212,7 @@ int main() {
     test_what_is_no_failure();
     test_between_turns();
     test_while_the_thread_opens();
+    test_a_goal_goes_back();
     std::printf("codex_tools_failed_test: ok\n");
     return 0;
 }

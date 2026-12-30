@@ -21,6 +21,7 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         if (said.state == "said" && (rt.settings.goal_waits == 0 || rt.settings.goal_turn != rt.snap.open_turn)) return Status::ok();
         if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
         rt.settings.codex_asked = false;
+        rt.settings.codex_command.clear();
         // Redacted whole, then cut, between characters: a secret cut in two would pass for none.
         std::string why = said.text.empty() ? std::string("it gave no reason") : scrub_text(said.text);
         if (constexpr std::size_t kMost = 400; why.size() > kMost) {
@@ -35,6 +36,8 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
     if (rt.settings.goal_waits != 0) --rt.settings.goal_waits;
     if (next.empty()) {
         rt.settings.goal_clears = false;
+        // Not one set since the clear that this answers.
+        if (rt.settings.codex_command_answered || rt.settings.codex_command == kGoalClear) rt.settings.codex_command.clear();
         // The harness holds none: nothing is owed there any more.
         if (std::exchange(rt.snap.goal_clear_owed, false) && rt.snap.goal.empty()) return persist_session(rt.snap);
     } else if (rt.snap.stopped_by_person ||
@@ -45,6 +48,7 @@ Status DriverSessionManager::goal_reported(Runtime& rt, const proto::Goal& said)
         return persist_session(rt.snap);
     } else {
         rt.snap.goal_clear_owed = false;    // the goal they set since stands in the other's place
+        rt.settings.codex_command_answered = true;
     }
     if (rt.snap.goal == next && rt.snap.goal_next_ms == 0) return Status::ok();
     const std::size_t length = next.empty() ? rt.snap.goal.size() : next.size();
