@@ -284,6 +284,9 @@ drivers::Status UnifiedServerEngine::merge_sessions(const std::string& sid, std:
         return abort_merge({key, record}, kept.message());
     if (const auto archived = stop_archive_sources(sources, fresh); !archived.is_ok())
         return abort_merge({key, record}, archived.message());
+    // The tab shows the one session left at once (v1: it opens in the tab), not when the pass completes.
+    if (const auto listed = publish_roster_sessions(); !listed.is_ok())
+        return abort_merge({key, record}, listed.message());
     // One session left, marked: the bubble names the archived sources, as v1's Merging bubble does.
     std::vector<std::string> labels;
     for (const auto id : ids) labels.push_back(merge::label(ai, id));
@@ -326,6 +329,9 @@ drivers::Status UnifiedServerEngine::close_all_sessions(const std::string& sid, 
         return abort_merge({key, record}, kept.message());
     if (const auto archived = stop_archive_sources(sources, fresh); !archived.is_ok())
         return abort_merge({key, record}, archived.message());
+    // The tab shows the one fresh session at once, as /merge's.
+    if (const auto listed = publish_roster_sessions(); !listed.is_ok())
+        return abort_merge({key, record}, listed.message());
 
     // One fresh session with the AI's own model and effort (the template above), an empty context and the Closed
     // all notice; nothing is sent to the AI, and the AI itself goes on.
