@@ -1694,6 +1694,24 @@ void test_ai_put_back() {
     std::uint64_t second = 0;
     check(bus.open_session("rowan", second).ok && second != own, "put back: opens another session");
 
+    // It goes on where it did: not in its lowest session but in the one that had its mail before. If that one has been
+    // archived since, in one that is open.
+    {
+        check(bus.archive_session(own).ok && bus.restore_session(own, "rowan").ok, "put back: the older tab is closed and loaded");
+        const auto goes_on = [&](const char* when) {
+            const auto rc = bus.send(SendRequest{from, {}, "rowan", "s", "b", {}, {}});
+            check(rc.status.ok, when);
+            return rc.target_session;
+        };
+        check(goes_on("put back: before") == second, "put back: the younger tab goes on");
+        check(bus.remove_ai("rowan").ok, "put back: removed again");
+        BusEngine started(store, clock, scanner, sink);
+        check(started.simulate_restart_recovery().ok && started.add_ai("rowan").ok, "put back: at a later start");
+        check(goes_on("put back: after") == second, "put back: the younger tab still goes on");
+        check(bus.remove_ai("rowan").ok && bus.archive_session(second).ok && bus.add_ai("rowan").ok, "put back: without that tab");
+        check(goes_on("put back: the other") == own, "put back: the tab that is left goes on");
+    }
+
     // A store that already holds both entries: the live one is the AI, whichever comes first.
     BusState both;
     for (const bool removed : {true, false}) {

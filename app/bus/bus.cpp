@@ -1038,7 +1038,7 @@ Status BusEngine::remove_ai(std::string name) {
                 }
             }
         }
-        st.continuing_sessions.erase(ai->ai_uid);
+        // The session it goes on in is kept for when it is put back (add_ai: ensure_continuing_session looks that it is there).
         // Its timed messages stay until they are due, as v1's do: one for an AI that is gone then is dropped and its author
         // told (tick), and one of an AI put back before that is given.
         st.stopped.erase(ai_low);
