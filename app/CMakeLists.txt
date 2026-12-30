@@ -437,6 +437,8 @@ if(NEXUS_UNIFIED_ENGINE)
         engine/attention_facts.cpp
         engine/picker_facts.h
         engine/picker_facts.cpp
+        engine/merge_ranking.cpp
+        engine/merge_transcript.cpp
         engine/session_actions.cpp
         engine/prompt_keys.cpp
         engine/prompt_file.cpp
@@ -1789,6 +1791,18 @@ if(NEXUS_UNIFIED_ENGINE)
         target_compile_options(engine_line_buffer_test PRIVATE ${app_warnings})
         add_test(NAME engine_line_buffer_test COMMAND engine_line_buffer_test)
         set_tests_properties(engine_line_buffer_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+        # /merge's pure parts (merge_transcript.cpp, merge_ranking.cpp): entries only, no store or clock.
+        add_executable(engine_merge_transcript_test engine/merge_transcript_test.cpp)
+        target_link_libraries(engine_merge_transcript_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_merge_transcript_test PRIVATE ${app_warnings})
+        add_test(NAME engine_merge_transcript_test COMMAND engine_merge_transcript_test)
+        set_tests_properties(engine_merge_transcript_test PROPERTIES LABELS "unit" TIMEOUT 60)
+        add_executable(engine_merge_ranking_test engine/merge_ranking_test.cpp)
+        target_link_libraries(engine_merge_ranking_test PRIVATE nexus_app_engine)
+        target_compile_options(engine_merge_ranking_test PRIVATE ${app_warnings})
+        add_test(NAME engine_merge_ranking_test COMMAND engine_merge_ranking_test)
+        set_tests_properties(engine_merge_ranking_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
         add_executable(app_engine_pair_link_walk tests/pair_link_walk.cpp)
         target_include_directories(app_engine_pair_link_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
