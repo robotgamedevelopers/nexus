@@ -575,15 +575,16 @@ Status Lock::try_acquire(const std::string& path, Lock& out) {
     return Status{};
 }
 
-void Lock::release() {
-    if (!file_.valid()) return;
+Status Lock::release() {
+    if (!file_.valid()) return Status{};
     int fd = static_cast<int>(file_.get());
     // Empty the holder's id while still holding: once unlocked, the next holder writes its own.
-    if (::ftruncate(fd, 0) != 0) {
-        // Only the message of a later refusal is affected; the lock itself is released below.
-    }
+    int emptied = 0;
+    while ((emptied = ::ftruncate(fd, 0)) != 0 && errno == EINTR) {}
+    const Status said = emptied == 0 ? Status{} : from_errno("lock: take out the holder's process id");
     ::flock(fd, LOCK_UN);
     file_.reset();
+    return said;
 }
 
 // ---- Processes ----
@@ -1316,7 +1317,7 @@ void Listener::close() {
         handle_.reset();
         ::unlink(name_.c_str());  // under the lock still: released after
     }
-    lock_.release();
+    (void)lock_.release();
     name_.clear();
 }
 

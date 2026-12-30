@@ -18,7 +18,7 @@ Status durable_replace(const std::string& path, const void* data, std::size_t si
 }
 
 Lock& Lock::operator=(Lock&& other) noexcept {
-    if (this != &other) { release(); file_ = std::move(other.file_); }
+    if (this != &other) { (void)release(); file_ = std::move(other.file_); }
     return *this;
 }
 
