@@ -7273,6 +7273,37 @@ void test_a_prompt_to_a_driver_just_dead_is_kept() {
     }
 }
 
+// Only the person's own prompt is kept so. Another AI's message, and an AI's own timer, stay their sender's when the driver
+// takes none of it: no queue, no line, no turn, now or later; the bus gives them again.
+void test_a_refused_message_is_not_kept() {
+    enum class What { Mail, Timer, News };
+    for (const What what : {What::Mail, What::Timer, What::News}) {
+        for (const bool behind_a_setting : {false, true}) {
+            pr1280::Rig r("/refused-message", behind_a_setting ? Harness::Claude : Harness::Mock);
+            CHECK(r.mgr->submit_prompt("s", "open a turn").is_ok());
+            CHECK(r.feed(behind_a_setting ? pr1280::kClaudeResult : pr1280::mock_done(1), 1000).is_ok());
+            CHECK(r.snap().open_turn == 0);
+            if (behind_a_setting) CHECK(r.mgr->set_model_or_effort("s", true, "opus").is_ok());
+            const auto entries = r.snap().transcript.size();
+            const auto written = r.host.written.size();
+            r.host.fail_writes = true;
+            std::uint64_t turn = 0;
+            const Status said = what == What::News
+                ? r.mgr->submit_prompt("s", "words", &turn, true, 2000)
+                : r.mgr->submit_bus_prompt("s", "words", BusGive{7, 42, what == What::Mail}, &turn);
+            CHECK(!said.is_ok() && turn == 0);
+            const auto untouched = [&] {
+                return r.snap().open_turn == 0 && r.snap().queue.empty() && r.snap().transcript.size() == entries &&
+                       !r.snap().wake_pending && r.snap().held_wake.empty();
+            };
+            CHECK(untouched() && r.stored_queue().empty() && r.mgr->bus_given(7).attempt == 0);
+            r.host.fail_writes = false;
+            for (std::uint64_t now = 3000; now < 20000; now += 1000) CHECK(r.mgr->poll_session("s", 0, now).is_ok());
+            CHECK(untouched() && r.host.written.size() == written);
+        }
+    }
+}
+
 void test_muse_waiting_steer_requires_a_recoverable_prompt_frame() {
     const TempDir tmp("muse-steer-frame");
     st::MemFs fs;
@@ -11220,6 +11251,7 @@ int main(int argc, char** argv) {
         test_pr1280_failed_open_keeps_queue_steers_and_no_phantom();
         test_direct_queued_write_requires_evidence_to_retry();
         test_a_prompt_to_a_driver_just_dead_is_kept();
+        test_a_refused_message_is_not_kept();
         test_muse_waiting_steer_requires_a_recoverable_prompt_frame();
         test_pr1280_record_cap_steer_escape_and_wake();
         test_terminal_projection_persists_until_next_turn();
