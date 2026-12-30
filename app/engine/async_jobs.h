@@ -213,7 +213,8 @@ public:
 
     // Non-empty iff any job that holds an upgrade is running or queued, any such worker is still unwinding, or such a
     // completion awaits flush. A title read is passed over, job and completion.
-    [[nodiscard]] std::string format_drain_refusal(std::uint64_t now_ms) const;
+    [[nodiscard]] std::string format_drain_refusal(std::uint64_t now_ms,
+                                                   std::optional<std::uint64_t> skip_connection_id = std::nullopt) const;
 
     [[nodiscard]] std::vector<AsyncJobSnapshot> snapshot_jobs() const;
     [[nodiscard]] std::optional<AsyncJobSnapshot> snapshot_job(std::uint64_t job_id) const;

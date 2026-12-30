@@ -199,7 +199,21 @@ def main():
         assert marker(v1) == "s1-v1\n" and marker(cut) == "v1\n"
         assert not tcc_log.exists()
 
-    print("update_client_test: all 7 macOS upgrade/TCC cases passed")
+        # 8. A damaged installed destination does not block putting a verified build in its place (with or without --keep).
+        damaged_dst = tmp / "damaged-dst.app"
+        run("/usr/bin/ditto", str(s1_v1), str(damaged_dst))
+        (damaged_dst / "Contents/Resources/client-module.txt").write_text("corrupted\n")
+        run(str(updater), str(s1_v2), str(damaged_dst), env=env)
+        assert marker(damaged_dst) == "s1-v2\n"
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(damaged_dst))
+
+        (damaged_dst / "Contents/Resources/client-module.txt").write_text("corrupted-again\n")
+        kept_damaged = tmp / "aside-damaged.app"
+        run(str(updater), "--keep", str(kept_damaged), str(s1_v1), str(damaged_dst), env=env)
+        assert marker(damaged_dst) == "s1-v1\n" and marker(kept_damaged) == "corrupted-again\n"
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(damaged_dst))
+
+    print("update_client_test: all 8 macOS upgrade/TCC cases passed")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ all: each time the app from before is there again and runs; and the way back.
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import shutil
 import signal
 import subprocess
@@ -40,6 +41,7 @@ def main():
         scratch = Path(scratch).resolve()
         _end = watch(scratch)
         (scratch / "home").mkdir()
+        (scratch / "tmp").mkdir()
         installed, state, kept = scratch / "apps/nexus.app", scratch / "state", scratch / "kept"
         installed.parent.mkdir()
         v1 = variant(scratch / "v1.app", "1.0.80")
@@ -52,7 +54,7 @@ def main():
         no_start = variant(scratch / "bad.app", "2.0.4", lambda c: shutil.rmtree(c / "Resources/scripts/sprint"))
         subprocess.run(["/usr/bin/ditto", old, installed], check=True)
         env = {"HOME": str(scratch / "home"), "USER": os.environ.get("USER", "nobody"), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-               "TMPDIR": os.environ.get("TMPDIR", "/tmp"), "NEXUS_TEST_OF_THE_CALLER": "x"}
+               "TMPDIR": str(scratch / "tmp"), "NEXUS_TEST_OF_THE_CALLER": "x"}
         start = [str(installed / "Contents/MacOS/Nexus"), "--headless", "--state-dir", str(state)]
         ours = ["--installed", str(installed), "--state", str(state), "--dir", str(kept), "--after", "1", "--open-with", " ".join(start)]
         log = kept / "update.log"
@@ -107,7 +109,8 @@ def main():
             # The apps cannot change places once nexus has ended; another update is asked for meanwhile.
             begun = subprocess.run([sys.executable, "-I", str(TOOL), "go", str(new), *ours, "--after", "6"], env=env, capture_output=True, text=True)
             assert begun.returncode == 0, begun
-            refused("an update runs already", "go", str(new))
+            refused("one of the two at a time may", "go", str(new))
+            refused("one of the two at a time may", "go", str(new), "--dir", str(scratch / "other-dir"))
             installed.parent.chmod(0o500)
             try:
                 wait_for("NOT UPDATED", 0)
@@ -120,7 +123,10 @@ def main():
             update("go", str(new), ends="UP: ")
             assert version() == "2.0.2" and len(running()) == 3 and not running() & first
             shown = subprocess.run(["/bin/ps", "-Eww", "-o", "command=", *[f"-p{pid}" for pid in running()]], capture_output=True, text=True).stdout
-            assert f"HOME={scratch / 'home'}" in shown and "NEXUS_TEST_OF_THE_CALLER" not in shown, "it has the caller's environment"
+            login_home = pwd.getpwuid(os.getuid()).pw_dir
+            assert (f"HOME={login_home}" in shown and f"HOME={scratch / 'home'}" not in shown
+                    and f"TMPDIR={scratch / 'tmp'}" not in shown
+                    and "NEXUS_TEST_OF_THE_CALLER" not in shown), "it has the caller's environment"
             print("ok   an update: the new app runs, nothing of the old one, and nothing of the caller's environment")
             now = running()
             refused("installed already", "go", str(new))

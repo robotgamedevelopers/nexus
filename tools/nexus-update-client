@@ -11,9 +11,12 @@ import os
 from pathlib import Path
 import plistlib
 import subprocess
+import sys
 import tempfile
 
 IDENTIFIER = "com.robotgamedevelopers.nexus"
+QUARANTINE = "com.apple.quarantine"
+CMD_LIMIT = 120
 TCC_FOLDER_SERVICES = (
     "SystemPolicyDownloadsFolder",
     "SystemPolicyDesktopFolder",
@@ -22,8 +25,8 @@ TCC_FOLDER_SERVICES = (
 )
 
 
-def checked(*args):
-    return subprocess.run(args, check=True, capture_output=True, text=True)
+def checked(*args, timeout=CMD_LIMIT):
+    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=timeout)
 
 
 def verify(app):
@@ -50,6 +53,60 @@ def same_signer(installed, staged, allow_resign=False):
     return inst_adhoc, inst_req, staged_adhoc, staged_req
 
 
+def same_signer_both_ways(installed, staged):
+    """Symmetric signer check for in-place updates with a way back: both apps must satisfy each other's signer."""
+    try:
+        inst_adhoc, inst_req, staged_adhoc, staged_req = same_signer(installed, staged)
+        same_signer(staged, installed)
+    except subprocess.CalledProcessError:
+        raise ValueError(f"{staged} is not signed as {installed}: macOS would ask for every permission again") from None
+    return inst_adhoc, inst_req, staged_adhoc, staged_req
+
+
+def has_quarantine(app):
+    """Whether macOS quarantine (com.apple.quarantine) is on the bundle or anything inside it."""
+    app = Path(app)
+    if sys.platform == "darwin" or os.path.exists("/usr/bin/xattr"):
+        r = subprocess.run(["/usr/bin/xattr", "-r", str(app)], capture_output=True, text=True,
+                           errors="replace", timeout=60)
+        if r.returncode != 0 and not r.stdout:
+            raise OSError(r.stderr.strip() or f"xattr exited {r.returncode} on {app}")
+        return any(line.strip() == QUARANTINE or line.endswith(f": {QUARANTINE}") for line in r.stdout.splitlines())
+    if hasattr(os, "listxattr"):
+        names = (QUARANTINE, f"user.{QUARANTINE}")
+        for top, dirs, files in os.walk(app, followlinks=False):
+            for rel in ["", *dirs, *files]:
+                p = os.path.join(top, rel) if rel else top
+                try:
+                    if any(n in os.listxattr(p, follow_symlinks=False) for n in names):
+                        return True
+                except OSError:
+                    continue
+    return False
+
+
+def clear_quarantine(app):
+    """Clear macOS quarantine on a verified, certificate-signed bundle of ours."""
+    app = Path(app)
+    if sys.platform == "darwin" or os.path.exists("/usr/bin/xattr"):
+        r = subprocess.run(["/usr/bin/xattr", "-dr", QUARANTINE, str(app)], capture_output=True, text=True,
+                           errors="replace", timeout=60)
+        if r.returncode != 0:
+            raise OSError(r.stderr.strip() or f"xattr -dr exited {r.returncode} on {app}")
+    elif hasattr(os, "listxattr") and hasattr(os, "removexattr"):
+        for top, dirs, files in os.walk(app, followlinks=False):
+            for rel in ["", *dirs, *files]:
+                p = os.path.join(top, rel) if rel else top
+                for n in (QUARANTINE, f"user.{QUARANTINE}"):
+                    try:
+                        if n in os.listxattr(p, follow_symlinks=False):
+                            os.removexattr(p, n, follow_symlinks=False)
+                    except OSError:
+                        pass
+    if has_quarantine(app):
+        raise OSError(f"could not clear {QUARANTINE} on {app}")
+
+
 def major(app):
     with open(app / "Contents/Info.plist", "rb") as f:
         return str(plistlib.load(f).get("CFBundleShortVersionString", "")).partition(".")[0]
@@ -58,19 +115,21 @@ def major(app):
 def reset_folder_tcc():
     tccutil = os.environ.get("NEXUS_TCCUTIL") or "/usr/bin/tccutil"
     for service in TCC_FOLDER_SERVICES:
-        subprocess.run([tccutil, "reset", service, IDENTIFIER], check=False, capture_output=True, text=True)
+        subprocess.run([tccutil, "reset", service, IDENTIFIER], check=False, capture_output=True, text=True,
+                       timeout=CMD_LIMIT)
 
 
 def another_installed(destination):
     """An app with this identifier at a usual place, beside the one that is replaced: a reset would take its grants too."""
     for folder in (Path.home() / "Applications", Path("/Applications")):
-        app = folder / "Nexus.app"
-        try:
-            if app.exists() and not app.samefile(destination):
-                checked("/usr/bin/codesign", "--verify", "-R", f'=identifier "{IDENTIFIER}"', app)
-                return True
-        except (OSError, subprocess.CalledProcessError):
-            continue
+        for name in ("nexus.app", "Nexus.app"):
+            app = folder / name
+            try:
+                if app.exists() and not app.samefile(destination):
+                    checked("/usr/bin/codesign", "--verify", "-R", f'=identifier "{IDENTIFIER}"', app)
+                    return True
+            except (OSError, subprocess.CalledProcessError):
+                continue
     return False
 
 
@@ -78,6 +137,17 @@ def content_hash(app):
     """What the signature seals: the same for two copies of one build and for nothing else."""
     shown = checked("/usr/bin/codesign", "-dv", "--verbose=4", app).stderr
     return next(line for line in shown.splitlines() if line.startswith("CDHash="))
+
+
+def flush_dir(folder):
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        if hasattr(fcntl, "F_FULLFSYNC"):
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+        else:
+            os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def flush(tree):
@@ -89,11 +159,7 @@ def flush(tree):
                 os.fsync(fd)
             finally:
                 os.close(fd)
-    fd = os.open(tree.parent, os.O_RDONLY)
-    try:
-        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-    finally:
-        os.close(fd)
+    flush_dir(tree.parent)
 
 
 def exchange(one, other):
@@ -104,13 +170,15 @@ def exchange(one, other):
     if rename(os.fsencode(one), os.fsencode(other), 0x2):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
+    for folder in {Path(one).parent, Path(other).parent}:
+        flush_dir(folder)
 
 
 def lay(source, place):
     """A whole, verified and flushed copy at `place`, or nothing there."""
     with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=place.parent) as temp:
         staged = Path(temp) / "Nexus.app"
-        checked("/usr/bin/ditto", source, staged)
+        checked("/usr/bin/ditto", source, staged, timeout=600)
         verify(staged)
         flush(staged)
         staged.rename(place)
@@ -139,7 +207,11 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
     if not destination.exists():
         lay(source, destination)
         return "Installed"
-    verify(destination)
+    dest_whole = True
+    try:
+        verify(destination)
+    except (OSError, subprocess.CalledProcessError):
+        dest_whole = False
     new = content_hash(source)
     if keep is not None:
         if keep.suffix != ".app" or keep.is_symlink():
@@ -148,18 +220,22 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
             if keep.samefile(destination):
                 raise ValueError(f"{keep} is the app that is replaced: name another place to keep it")
             verify(keep)
-        if keep.exists() and content_hash(destination) == new:
+        if dest_whole and keep.exists() and content_hash(destination) == new:
             return "Already installed, with the one before it kept:"
-        if keep.exists() and content_hash(keep) == content_hash(destination):
+        if dest_whole and keep.exists() and content_hash(keep) == content_hash(destination):
             keep = None  # kept there already, as after a way back: the one in place may go
         elif keep.exists() and content_hash(keep) != new:
             raise ValueError(f"another app is kept at {keep}, and is not written over: name another place")
         elif keep.parent.stat().st_dev != destination.parent.stat().st_dev:
             raise ValueError(f"{keep} is on another disk than {destination}: the two cannot change places")
-    elif major(destination) != major(source):
+    elif dest_whole and major(destination) != major(source):
         raise ValueError(f"{destination} is version {major(destination) or 'unknown'} and {source} is not: say with "
                          "--keep PATH.app where the one there is to be kept")
-    inst_adhoc, inst_req, new_adhoc, new_req = same_signer(destination, source, allow_resign=allow_resign)
+    if dest_whole:
+        inst_adhoc, inst_req, new_adhoc, new_req = same_signer(destination, source, allow_resign=allow_resign)
+    else:
+        inst_adhoc, inst_req = True, ""
+        new_adhoc, new_req = signer_info(source)
     with tempfile.TemporaryDirectory(prefix=".nexus-install-", dir=destination.parent) as temp:
         # The new app is laid whole beside, or where the old one is to be kept, and then the two change places: cut before,
         # nothing has changed; after, all has. The old app itself is what is kept, never a copy.
@@ -167,13 +243,9 @@ def install(source, destination, allow_resign=False, reset_tcc=True, beside=None
         if not staged.exists():
             lay(source, staged)
         exchange(staged, destination)
-        for folder in {staged.parent, destination.parent}:
-            fd = os.open(folder, os.O_RDONLY)
-            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-            os.close(fd)
     # Upgrading from an ad-hoc build (cdhash-pinned) or across signers leaves stale TCC folder denies/mismatches;
     # reset the four per-folder services best-effort (never Full Disk Access) so macOS grants persist hereafter.
-    if reset_tcc and not new_adhoc and (inst_adhoc or inst_req != new_req) and not another_installed(destination):
+    if dest_whole and reset_tcc and not new_adhoc and (inst_adhoc or inst_req != new_req) and not another_installed(destination):
         reset_folder_tcc()
     return "Installed"
 

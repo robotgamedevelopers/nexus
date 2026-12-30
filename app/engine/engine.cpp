@@ -7818,6 +7818,19 @@ Status UnifiedServerEngine::save_handover(std::vector<std::uint8_t>& out) {
 
 Status UnifiedServerEngine::drain_for_upgrade(std::vector<std::uint8_t>& out) {
     out.clear();
+    if (!cursor_ || !drivers_) return Status{Code::closed, 0, "server is not open"};
+    if (const auto jobs = shared_async_jobs()) {
+        const std::uint64_t now_ms = bus_clock_ ? bus_clock_->now_ms() : 0ULL;
+        if (const std::string busy = jobs->format_drain_refusal(now_ms, kSweepConnectionId); !busy.empty()) {
+            return Status{Code::busy, 0, busy};
+        }
+    }
+    for (const auto& id : drivers_->session_ids()) {
+        const std::string work = drivers_->upgrade_work(id);
+        if (!work.empty() && work != drivers::DriverSessionManager::kUpgradeWorkEnding) {
+            return save_handover(out);
+        }
+    }
     pause_job_sweeps();
     if (const std::string busy = async_drain_refusal(); !busy.empty()) return Status{Code::busy, 0, busy};
     return save_handover(out);

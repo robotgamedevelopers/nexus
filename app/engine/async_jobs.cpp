@@ -926,13 +926,14 @@ std::size_t AsyncJobCoordinator::tracked_job_count_for_test() const {
     return jobs_.size();
 }
 
-std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) const {
+std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms,
+                                                      std::optional<std::uint64_t> skip_connection_id) const {
     std::lock_guard<std::mutex> lock(mu_);
     std::string out;
     bool first = true;
     for (const auto& [jid, rec] : jobs_) {
         (void)jid;
-        if (rec->passes_drain) continue;
+        if (rec->passes_drain || (skip_connection_id && rec->conn.connection_id == *skip_connection_id)) continue;
         if (!is_live(rec->state) && !rec->worker_active) continue;
         if (first) {
             out = "async jobs in flight: ";
@@ -950,7 +951,7 @@ std::string AsyncJobCoordinator::format_drain_refusal(std::uint64_t now_ms) cons
     }
     std::size_t pending = 0;
     for (const auto& item : completions_) {
-        if (item.rec && item.rec->passes_drain) continue;
+        if (item.rec && (item.rec->passes_drain || (skip_connection_id && item.rec->conn.connection_id == *skip_connection_id))) continue;
         ++pending;
     }
     if (pending != 0) {

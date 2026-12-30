@@ -238,12 +238,133 @@ void run_suite(const char* repo_root) {
     require(said, "and with it how bo's job ended");
 }
 
+
+void refused_drain_keeps_sweep_answers(const char* repo_root) {
+    Scratch state("nexus-job-sweep-refused-drain");
+    write_roster_fixtures(state.path,
+                          R"({"version":2,"ais":[{"name":"ada","accounts":["fixture"],"admin":false},)"
+                          R"({"name":"bo","accounts":["fixture"],"admin":true}]})");
+    for (const char* ai : {"ada", "bo"}) {
+        private_file(state.path / "home" / ".ssh" / "nexus-ai-login" / (std::string(ai) + "-pq"), "fixture-login-key\n");
+    }
+    private_file(state.path / "home" / ".ssh" / "nova-fleet.known_hosts", "bench1 ssh-ed25519 AAAAfixture\n");
+
+    std::string bo_told;
+    PerSessionMockHost host([&](const std::string& seat, std::string_view line) -> std::vector<std::string> {
+        if (seat.find("bo") != std::string::npos) bo_told += line;
+        if (line.find(kPrompt) == std::string_view::npos && line.find("Subject: ") == std::string_view::npos) return {};
+        return {R"({"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"m1"}}})",
+                make_text_delta("Working")};
+    });
+    const auto registry = std::make_shared<FakeRegistry>();
+    const auto machine = std::make_shared<Machine>();
+    const FakeWall wall;
+    bus::ManualClock clock;
+
+    engine::EngineConfig config;
+    config.state_dir = state.path.string();
+    config.game_dir = repo_root;
+    config.repo_root = repo_root;
+    config.day1_bridge_nova_clis = false;
+    config.server_guid = "0193a6f2-4c1e-7d3b-9a52-61f0c8e2b822";
+    config.clock_override = &clock;
+    config.driver_process_host_override = &host;
+    config.local_roster_window = true;
+    config.nova_bin_dir = "/fake/nova/bin";
+    config.ssh_home_override = (state.path / "home").string();
+    config.async_jobs_manual_executor = true;
+    config.fleet_registry_runner_override = registry;
+    config.walled_process_backend_override = machine;
+    config.seat_wall_builder_override = &wall;
+
+    const std::string run = R"({"action":"run","host":"bench1","command":"ninja -C build","timeoutSeconds":5})";
+    {
+        engine::UnifiedServerEngine server(config);
+        require(server.open().ok(), "open initial server");
+        const auto conn = server.open_async_connection(601);
+        std::vector<std::string> replies;
+        for (int i = 0; i < 2; ++i) {
+            require(call(server, "bo", "nexus_ssh", run, conn, replies).empty(), "bo run deferred");
+            require(server.async_jobs().run_next_manual_work(), "fleet read runs");
+            (void)server.drain_async_completions();
+            require(server.async_jobs().run_next_manual_work(), "ssh runs");
+            (void)server.drain_async_completions();
+        }
+        require(machine->ran.size() == 2, "bo started two jobs");
+    }
+    const std::string bo_job1 = machine->ran[0];
+    const std::string bo_job2 = machine->ran[1];
+    machine->ended[bo_job1] = true;
+
+    engine::UnifiedServerEngine server(config);
+    require(server.open().ok(), "reopen server");
+    Desktop desktop(server, config);
+
+    // 1. Startup sweep ask is in flight while ada also has a non-sweep async tool call in flight:
+    //    drain_for_upgrade is refused by ada's async job and must NOT cancel or lose bo's sweep answer.
+    require(desktop.pump_until([&] { return !server.async_drain_refusal().empty(); }), "startup sweep ask in flight");
+    const auto ada_conn = server.open_async_connection(602);
+    std::vector<std::string> ada_replies;
+    require(call(server, "ada", "nexus_ssh",
+                 R"({"action":"wait","host":"bench1","job":"0000000000000000","timeoutSeconds":1})",
+                 ada_conn, ada_replies).empty(),
+            "ada non-sweep wait deferred");
+    std::vector<std::uint8_t> payload;
+    const cp::Status refused_async = server.drain_for_upgrade(payload);
+    require(!refused_async.ok() && refused_async.what.find("ada nexus_ssh") != std::string::npos,
+            "drain refused by non-sweep async job");
+
+    require(desktop.pump_until([&] {
+        (void)server.async_jobs().run_next_manual_work();
+        (void)server.drain_async_completions();
+        return machine->looked.size() >= 2 && ada_replies.size() == 1;
+    }), "bo's sweep ask survived drain refusal from non-sweep async job");
+    (void)server.drain_async_completions();
+    require(own_list(server, "bo").find(bo_job1) == std::string::npos,
+            "bo_job1 came off ledger after refused drain (async busy)");
+    require(own_list(server, "bo").find(bo_job2) != std::string::npos,
+            "bo_job2 still running on ledger");
+
+    // 2. Now bo opens a turn (zero non-sweep async jobs) while bo's sweep ask for bo_job2 is in flight:
+    //    drain_for_upgrade is refused by bo's open turn and must NOT cancel or lose bo's sweep answer.
+    machine->ended[bo_job2] = true;
+    clock.advance(5000);
+    const auto bo = desktop.tab("bo");
+    desktop.type_and_submit(bo, kPrompt);
+    require(desktop.pump_until([&] {
+        const auto* d = server.drivers().session(std::to_string(bo.session_id));
+        return d != nullptr && d->open_turn != 0 && !server.async_drain_refusal().empty();
+    }), "bo's turn is open and second sweep ask is in flight");
+
+    const cp::Status refused_turn = server.drain_for_upgrade(payload);
+    require(!refused_turn.ok() && refused_turn.what.find("draining: work is still running") != std::string::npos,
+            "drain refused by bo's open turn");
+    require(desktop.pump_until([&] {
+        (void)server.async_jobs().run_next_manual_work();
+        (void)server.drain_async_completions();
+        return machine->looked.size() >= 3;
+    }), "bo's sweep ask survived drain refusal from open turn");
+    (void)server.drain_async_completions();
+    require(own_list(server, "bo").find(bo_job2) == std::string::npos,
+            "bo_job2 came off ledger after refused drain (open turn)");
+
+    const auto lines = server.job_sweeps()->lines("bo");
+    bool saw_job1 = false;
+    bool saw_job2 = false;
+    for (const std::string& l : lines) {
+        if (l.find(bo_job1) != std::string::npos && l.find("exited with status 3; nexus released ") != std::string::npos) saw_job1 = true;
+        if (l.find(bo_job2) != std::string::npos && l.find("exited with status 3; nexus released ") != std::string::npos) saw_job2 = true;
+    }
+    require(saw_job1 && saw_job2, "both ended job answers were preserved across refused drains");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "expected the Nexus source root");
         run_suite(argv[1]);
+        refused_drain_keeps_sweep_answers(argv[1]);
         std::cout << "the sweeps of nexus_ssh jobs over restarts: passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
