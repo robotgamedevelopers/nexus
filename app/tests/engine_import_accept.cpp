@@ -322,8 +322,11 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
         drivers::SessionSnapshot s;
         bool move_over = false;
         if (!drivers::SessionRecords(*st).load(r, s, move_over).is_ok()) return fail("a session does not decode");
+        // One that names another server is set aside by v2's first open, and is in no window then.
+        if (s.global_id != meta.server_guid + "." + r.key) return fail("session " + r.key + " does not name v2's server as its own");
         sessions[std::stoull(r.key)] = std::move(s);
     }
+    if (!sessions.empty() && meta.predecessors.empty()) return fail("v1's server is not known to v2 as the one before it: nobody could answer a message of its time");
     std::printf("sessions %zu next %llu\n", sessions.size(), ull(meta.next_session_id));
     std::size_t kinds[5] = {};
     for (const auto& [id, s] : sessions) {
