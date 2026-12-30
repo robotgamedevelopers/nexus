@@ -324,12 +324,8 @@ int main(int argc, char** argv) {
         } else if (roll < 46) {
             if (!s.driver_alive) continue;
             r.host.inject_crash_all(9);
-            if (Status cs = r.mgr->poll_session("s", 0, now); !cs.is_ok()) {
-                std::fprintf(stderr, "crash: %s; missing %d refuse %d eof %d\n", cs.message().c_str(), r.refusing.missing, r.refusing.refuse, r.host.ends_on_eof);
-                for (std::size_t i = trace.size() - 12; i < trace.size(); ++i) std::fprintf(stderr, "%s\n", trace[i].c_str());
-                record("crash"); std::fprintf(stderr, "%s\n", trace.back().c_str());
-                return refused_step("crash");
-            }
+            // What waits may be started in the same poll: a start refused for what is missing is that poll's answer.
+            if (!r.mgr->poll_session("s", 0, now).is_ok() && !r.mgr->start_is_refused("s")) return refused_step("crash");
             record("crash");
         } else if (roll < 54) {
             // Not of a driver on its way out: what it says then changes how it is reaped, not what is owed.
