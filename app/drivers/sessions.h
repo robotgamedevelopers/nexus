@@ -1217,6 +1217,9 @@ private:
             bool shown = false;
         };
         Sending sending;
+        // The person stopped the AI: this driver ends at its first idle point, and with it what its harness would still do by
+        // itself, a timer or a loop of its own (v1 endAfterStop_, supervisor.cpp:1124, 2579).
+        bool end_after_stop = false;
         bool goal_clear_tried = false;      // this driver was given the clear that is owed, for the prompt about to open
         std::uint64_t driver_number = 0;    // counts the drivers started for the session
         // First observation of stdout EOF or process exit, and polls since. Keep draining until both arrive
@@ -1667,6 +1670,9 @@ private:
     // restart.cpp. Ends the session's driver at the person's word, with its children: cut_line, when not empty, goes in
     // the transcript, and the AI is told at its next prompt what of its background work ended.
     void end_driver_by_person(Runtime& rt, std::uint64_t now_ms, const std::string& cut_line);
+    // Ends one the person's stop left idle (Runtime::end_after_stop). The conversation is kept: the next prompt goes on in
+    // it, on a fresh driver.
+    Status end_stopped_driver(Runtime& rt, std::uint64_t now_ms);
     // driver_jobs.cpp (v1 Drivers::lookAtTrees, endJobs, sweep). A look at the process table, for one driver or for every
     // one once kJobRefreshMs has passed.
     void look_at_jobs(Runtime& rt);

@@ -1411,6 +1411,52 @@ void test_a_cancelled_child_cannot_start_claudes_own_turn(bool refuse_interrupt)
     out(result, 1700);
 }
 
+// /stop ends the driver at its first idle point, now or once the stopped turn has ended, and with it a timer or a loop its
+// harness keeps (v1 supervisor.cpp:1115-1124, 2579-2583). Nothing starts by itself, the prompt written meanwhile is not lost,
+// and the person's next one goes on in the same conversation, on a fresh driver.
+void test_a_stop_ends_the_driver_once_idle() {
+    constexpr auto result = R"({"type":"result","subtype":"success","is_error":false})";
+    for (const bool at_work : {false, true}) {
+        for (const bool typed_meanwhile : {false, true}) {
+            if (typed_meanwhile && !at_work) continue;
+            Rig r;
+            r.ends.ends_on_close = true;
+            r.add("cl", "cl", Harness::Claude);
+            const auto snap = [&]() -> const SessionSnapshot& { return *r.mgr->session("cl"); };
+            const auto out = [&](std::string_view line, std::uint64_t now) {
+                r.host.enqueue_stdout_all(line);
+                CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+            };
+            CHECK(r.mgr->submit_prompt("cl", "set a loop", nullptr, false, 1000).is_ok());
+            out(R"({"type":"system","subtype":"init","session_id":"vend-1"})", 1100);
+            if (!at_work) out(result, 1200);
+            const auto first = r.mgr->driver_pid("cl");
+            CHECK(first > 0 && (snap().open_turn != 0) == at_work);
+            CHECK(r.mgr->blank_slate("cl").is_ok());
+            if (at_work) {
+                CHECK(r.mgr->driver_pid("cl") == first);    // it is told to stop, and is read to the turn's end
+                if (typed_meanwhile) CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 1250).is_ok());
+                out(result, 1300);
+            }
+            CHECK(r.ends.ended.count(first) == 1);
+            for (std::uint64_t now = 2000; now < 9000; now += 500) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+            CHECK(r.host.spawned_specs().size() == (typed_meanwhile ? 2u : 1u));
+            if (!typed_meanwhile) {
+                CHECK(!snap().driver_alive && !snap().driver_down && snap().stopped_by_person && snap().return_owed == 0);
+                CHECK(r.mgr->submit_prompt("cl", "the next prompt", nullptr, false, 9000).is_ok());
+                for (std::uint64_t now = 9100; now < 10000; now += 100) CHECK(r.mgr->poll_session("cl", 0, now).is_ok());
+            }
+            CHECK(r.host.spawned_specs().size() == 2 && r.ends.beside == 0 && snap().open_turn != 0);
+            const auto& argv = r.host.spawned_specs().back().argv;
+            const auto at = std::find(argv.begin(), argv.end(), "--resume");
+            CHECK(at != argv.end() && at + 1 != argv.end() && *(at + 1) == "vend-1");
+            CHECK(std::count_if(r.written.begin(), r.written.end(), [](const Written& frame) {
+                      return frame.line.find("the next prompt") != std::string::npos && frame.spawned_then == 2;
+                  }) == 1);
+        }
+    }
+}
+
 // A single Claude roster update replaces the cancelled task with another
 // task of the same name. Neither the count nor the label can tell them apart.
 void test_claude_replaces_a_cancelled_task(bool restart) {
@@ -1524,6 +1570,7 @@ int main() {
     test_a_cancelled_child_cannot_start_claudes_own_turn(true);
     test_claude_replaces_a_cancelled_task(false);
     test_claude_replaces_a_cancelled_task(true);
+    test_a_stop_ends_the_driver_once_idle();
     test_a_persons_stop_survives_ordered_server_stop();
     test_an_empty_enter_ends_a_pending_restart();
     test_clear_during_restart_cannot_report_both_tabs_ready();

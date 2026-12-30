@@ -158,6 +158,20 @@ void DriverSessionManager::end_driver_by_person(Runtime& rt, std::uint64_t now_m
     rt.snap.owe_cut_instructions();
 }
 
+Status DriverSessionManager::end_stopped_driver(Runtime& rt, std::uint64_t now_ms) {
+    if (!rt.end_after_stop || !rt.proc || rt.closing_since_ms || rt.snap.open_turn != 0 ||
+        rt.codex_boot != Runtime::CodexBoot::Ready)
+        return Status::ok();
+    note_driver_end(rt, "ended after the person's stop, to clear its harness's own tasks and timers");
+    park_stopped_driver(rt, now_ms, /*graceful=*/true);
+    rt.started_key.clear();
+    reset_dead_driver(rt);
+    rt.snap.driver_down = false;
+    rt.snap.return_carried = false;
+    rt.snap.owe_cut_instructions();
+    return persist_session(rt.snap);
+}
+
 Status DriverSessionManager::start_fresh_driver(Runtime& rt, const std::string& session_id, std::uint64_t now_ms) {
     Status ss = start_driver(session_id);
     // One that started and would not take its first line is not left running.
