@@ -167,6 +167,53 @@ def logins():
     sweep("the logins v1 has", make, act, right)
 
 
-for case in (memories, restore, aside, logins):
+def half_a_copy():
+    """cp fails and says nothing, or names only a socket, with a file of the vendors' homes not copied; or a cut left half a directory in
+    its place: never taken for done."""
+    real = tool["subprocess"].run
+    for said, code in (("", 1), ("cp: x is a socket (not copied).\n", 1), ("", 0)):
+        for left_there in (False, True):
+            with tempfile.TemporaryDirectory(dir=sys.argv[2]) as at:
+                at = Path(at).resolve()
+                os.environ["HOME"] = str(at)
+                files = {"store/snapshot": "whole", "harness/one/login": "login", "harness/one/talk": "talk", "bus-filtered/one": "mail"}
+                for name, text in files.items():
+                    (at / "v1" / name).parent.mkdir(parents=True, exist_ok=True)
+                    (at / "v1" / name).write_text(text)
+                (at / "client").mkdir()
+                run, text = switch(at), io.StringIO()
+                run.rehearsal = False
+                with contextlib.redirect_stdout(text):
+                    run.backup()
+                    for name in tool["LATER"]:
+                        shutil.copytree(at / "v1" / name, at / ".nexus/switch/backup/v1" / name)
+                    (at / "v1/harness/one/talk").write_text("damaged")
+
+                    def short(cmd, **k):
+                        r = real(cmd, **k)
+                        if str(cmd[-1]).endswith("harness.new"):
+                            os.unlink(cmd[-1] + "/one/talk")
+                            r.returncode, r.stderr = code, said
+                        return r
+                    tool["subprocess"].run = short
+                    clone, tool["cloner"] = tool["cloner"], lambda: None
+                    try:
+                        run.restore("v1")
+                        raise AssertionError("half a copy was taken for the whole: " + text.getvalue())
+                    except tool["Stop"] as e:
+                        assert "harness" in str(e) and "put back" not in text.getvalue(), e
+                    finally:
+                        tool["subprocess"].run, tool["cloner"] = real, clone
+                    if left_there:      # in its place, and no note that it was compared
+                        os.rename(at / "v1/harness.new", at / "v1/harness")
+                    again = switch(at)
+                    again.rehearsal = False
+                    again.restore("v1")
+                assert tree(at / "v1") == files, (tree(at / "v1"), text.getvalue())
+                assert "its harness and bus-filtered too, byte for byte" in text.getvalue(), text.getvalue()
+    print("ok   half a copy of the vendors' homes is never taken for done", flush=True)
+
+
+for case in (memories, restore, aside, logins, half_a_copy):
     case()
 print("nexus_switch_looks_test: passed")

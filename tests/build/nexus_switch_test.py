@@ -667,10 +667,12 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                 if r.returncode != 9:
                     right((r.returncode, r.stdout), "BACK on v1")
+                    back_on_v1()
                     break
                 cuts += 1
                 restoring = json.loads((root / "work/state.json").read_text()).get("restoring")
                 result = switch("back", ways=own)
+                assert "NOT all as at" not in result[1], result[1]
                 if restoring:
                     right(result, "BACK on v1", "a --restore was cut: going on with it")
                     back_on_v1()
@@ -913,7 +915,16 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             way(root, "quit", [])
             way(root, "stop", [])
             wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
-            right(switch("back", "--restore"), "v1: put back from the backup", "BACK on v1")
+            # And a plain one starts it on what is there, and says what of that is not as at the switch.
+            (root / "v1/by-hand").write_text("new since the switch")
+            result = switch("back")
+            right(result, "1 entries were changed since the switch", "by-hand", "BACK on v1", "NOT all as at the switch", "`back --restore`")
+            assert "v1 is as it was" not in result[1], result[1]
+            v1_up()
+            way(root, "quit", [])
+            way(root, "stop", [])
+            wait(lambda: not held(root / "v1/store") and not held(root / "client"), "v1 did not end")
+            right(switch("back", "--restore"), "v1: put back from the backup", "its harness", "byte for byte", "BACK on v1")
             back_on_v1()
             print("ok   --restore: the vendors' homes and their logins too, and after a finished back; lift sees a login that changed", flush=True)
 
