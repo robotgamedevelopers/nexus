@@ -84,6 +84,18 @@ std::string v1_native_id(std::string_view prompt);
 inline constexpr std::uint8_t kV1ContextBoundary = 4;
 std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept;
 
+// A session as a notice names it to the person: its number, its AI, and its name when it has one.
+std::string v1_tab(std::uint64_t id, const V1SessionInfo& info);
+
+// How the notices of what is left out on purpose begin, behind their number or their tab: the acceptance counter counts them by these
+// (app/tests/engine_import_accept.cpp left_out).
+inline constexpr const char* kLeftCleared = " from before the last /clear of ";
+inline constexpr const char* kLeftClearedMail = " a /clear put behind it before it was given";
+inline constexpr const char* kLeftSettings = ": its model and effort are not set";
+inline constexpr const char* kLeftGoal = ": its goal was held by a conversation that does not go on";
+inline constexpr const char* kLeftUnsent = ": it was closed for good with unsent prompts";
+inline constexpr const char* kLeftCut = ": an entry comes with its beginning only";
+
 // The server id in a v2 store's bus registry; empty when it has no registry.
 [[nodiscard]] Status v2_server_of(const store::Store& st, std::string& out);
 

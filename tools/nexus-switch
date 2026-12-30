@@ -580,14 +580,14 @@ class Run:
         return None
 
     def log_fault(self):
-        """What is wrong with v1's store/log, or None. v1 may write meanwhile: looked at again when its snapshot is another by then."""
+        """What of v1's store does not read, or is not known here, or None. v1 may write meanwhile: looked at again when its snapshot is another by then."""
         try:
             counter = self.program("engine_import_accept.py")
         except Stop:
             return None  # that is said by itself
         for _ in range(5):
             was = marks(self.v1)
-            r = self.ask([sys.executable, "-I", counter, "--log", self.v1], 900, stdout=subprocess.DEVNULL,
+            r = self.ask([sys.executable, "-I", counter, "--look", self.v1], 900, stdout=subprocess.DEVNULL,
                          stderr=subprocess.PIPE, text=True, env=self.env())
             if not r.returncode:
                 return None
@@ -835,10 +835,9 @@ class Run:
         if why:
             found["store-log"] = why + (". v1 has all of it while it runs, and may lose some when it starts again: leave it running, and look "
                                         "at this first" if looking and locked(self.v1 + "/store") else ". v1 itself, started again, keeps what it cannot use in store/log.cut.*")
-        if "programs" not in found:
-            why = self.names_fault()
-            if why:
-                found["secret-names"] = why
+        why = self.names_fault()  # whatever is wrong with the programs, and accepted: one that cannot be asked is no yes
+        if why:
+            found["secret-names"] = why
         left = self.left_over() if looking else []
         if left:
             found["left-over"] = "pids %s name v1's directory and are not its server's: they would be left when it stops, and hold up the switch. Look " \
@@ -899,9 +898,11 @@ class Run:
             for m, e in homes.items():
                 if n != m and (d + "/").startswith(e + "/"):
                     found["home " + n] = "%s's home is in %s's" % (n, m)
+        # What the import itself refuses is not to be found once v1 is down: no --accept lets it by.
+        accept = self.accept - {"secret-names", "store-log"}
         for name, why in found.items():
-            say("  %s: %s%s" % (name, why, "   [accepted]" if name in self.accept else ""))
-        self.s["would_stop"] = {n: w for n, w in found.items() if n not in self.accept}
+            say("  %s: %s%s" % (name, why, "   [accepted]" if name in accept else ""))
+        self.s["would_stop"] = {n: w for n, w in found.items() if n not in accept}
         if self.s["would_stop"] and (not self.rehearsal or "stopped" in found or "programs" in found):
             raise Stop("not switched: " + ", ".join(sorted(self.s["would_stop"])))
         say("  %d AIs, %d accounts" % (len(names), len(accs)))

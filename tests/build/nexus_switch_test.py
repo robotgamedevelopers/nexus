@@ -687,11 +687,20 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
                         crc = (crc >> 1) ^ (0x82F63B78 & -(crc & 1))
                 return size + struct.pack("<I", crc ^ 0xFFFFFFFF) + tail
             snapshot = struct.unpack("<4sIQ", (root / "v1/store/snapshot").read_bytes()[:16])[2]
+            last, at = snapshot, 0
+            while at < len(good):
+                size, _crc, last = struct.unpack_from("<IIQ", good, at)
+                at += 16 + size
             first = record(snapshot + 1, b"never read")
             bad = first[:-1] + bytes([first[-1] ^ 0x5A]) + record(snapshot + 2, b"never read")
             log.write_bytes(bad)
             result = switch("go")
             stops(result, "store-log: v1's store/log is damaged at byte 0, and 1 whole records are behind it", "leave it running")
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            text = lambda s: struct.pack("<I", len(s)) + s
+            log.write_bytes(good + record(last + 1, struct.pack("<BBQI", 3, 3, 1, 1) + bytes([9]) + text(b"never read") + text(b"") + struct.pack("<Q", 0)))
+            result = switch("go", "--accept", "store-log")
+            stops(result, "store-log: v1's store/log record", "is of kind 9, which nobody here knows", "leave it running")
             assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
             log.write_bytes(good)
             right(switch("go"), "SWITCHED")
@@ -719,6 +728,15 @@ exec(compile(open(script).read(), script, "exec"), {"__name__": "__main__", "__f
             stops(result, "secret-names: ", "does not open")
             assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
             seats[0].write_text(good)
+            # One that does not parse, and with a program of the build gone and that accepted: asked all the same, and never accepted.
+            whole, gone = names.read_text(), root / "bin/engine_import_accept.py"
+            names.write_text("{")
+            gone.rename(root / "gone.py")
+            result = switch("go", "--accept", "programs", "--accept", "secret-names")
+            stops(result, "secret-names: ", "credentials.json does not parse")
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            (root / "gone.py").rename(gone)
+            names.write_text(whole)
             # The import's own word that one is lost, which no made-up store brings about.
             engine = root / "bin/nexus-engine"
             real = engine.with_name("engine-of-the-test")

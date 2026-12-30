@@ -171,6 +171,7 @@ public:
 
     Status read(V1Source& v1) override {
         other_tabs_ = 0;
+        cleared_.clear();
         found_.clear();  // a run may read v1 again (a v1 still running): each read starts over
         epoch_.clear();
         if (const Status st = read_v1_session_store(v1, kKind, store_); !st.ok()) return st;
@@ -204,7 +205,10 @@ public:
                 f.ai = s.info.ai_name;
                 f.prompt = e.bus_prompt;
                 f.copy = copy_of(store_, f.header, sid);
-                if (f.copy == Copy::Held && i < context) f.copy = Copy::Gone;  // cleared: v1's readHeld finds it no more
+                if (f.copy == Copy::Held && i < context) {
+                    f.copy = Copy::Gone;  // cleared: v1's readHeld finds it no more
+                    cleared_.push_back(v1_tab(sid, s.info));
+                }
                 if (f.header.native && i >= context && back.count(f.header.id) != 0) f.copy = Copy::Returned;
                 if (const auto waits = off_duty.find(i); waits != off_duty.end()) {
                     f.copy = Copy::Held;
@@ -237,6 +241,9 @@ public:
 
     Status write(V1Source&, ImportSink& v2) override {
         notices_.clear();
+        for (const std::string& tab : cleared_) {
+            notices_.push_back(kCameWithout + tab + ": 1 message" + kLeftClearedMail + ": v1 gives it no more, and its words stay in v1's store");
+        }
         for (const auto& [ai, n] : returned_) {
             notices_.push_back(std::to_string(n) + (n == 1 ? " message" : " messages") + " in a turn of " + ai + ", an AI no "
                                "longer on v1's roster, " + (n == 1 ? "is" : "are") + " returned, as v1's next start would have it: "
@@ -307,6 +314,7 @@ private:
     std::string epoch_;
     std::vector<Found> found_;
     std::map<std::string, std::size_t> returned_;  // by the AI that is gone: the messages its cut turn gives back
+    std::vector<std::string> cleared_;  // the tab of each message held and cleared there
     std::size_t other_tabs_ = 0;  // sessions that have a message whose record is another session's
     std::vector<std::string> notices_;
     KindTally tally_;

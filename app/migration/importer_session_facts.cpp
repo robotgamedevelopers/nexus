@@ -11,9 +11,11 @@
 #include "importer_v2_bus.h"
 
 #include "../store/schema.h"
+#include "../sync/session_called.h"
 
 #include "v1_parsers.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -36,7 +38,13 @@ public:
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
         std::size_t names = 0, archived = 0, automatic = 0, clean = 0;
         for (const auto& [id, s] : store.sessions) {
-            const V1SessionInfo& i = s.info;
+            V1SessionInfo i = s.info;
+            // The one line v1 still shows of what a /clear put away: an archived session with no name is listed by its first prompt,
+            // wherever that stands (v1.0.80 src/server/durable.cpp archivedPage, src/sync/hub.cpp).
+            if (const std::size_t context = v1_context_start(s.transcript); context != 0 && i.closed && i.name.empty() && i.harness_name.empty() && i.prompt_name.empty()) {
+                const auto first = std::find_if(s.transcript.begin(), s.transcript.end(), [](const V1Entry& e) { return e.kind == 0; });
+                if (first < s.transcript.begin() + static_cast<std::ptrdiff_t>(context)) i.prompt_name = sync::kept_session_name(first->text);
+            }
             // The person's /name, as v2's own keeps it (app/sync/prompt_outbox.h kKindSessionName): the session menu and
             // nexus_bus_status show sessions read it.
             if (!i.name.empty()) puts_.push_back(V2Put{kV2SessionNameKind, std::to_string(id), i.name, store::SchemaVersion{}});

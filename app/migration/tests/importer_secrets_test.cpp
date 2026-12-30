@@ -460,6 +460,13 @@ void names_of_credentials() {
     st = credential_names_there(names, [](const std::string& seat, const std::string&) { return seat == "server"; }, lines);
     check(st.code == StatusCode::Refused && st.message.find("MOX_BIRCH for birch") != std::string::npos, "in another seat than its AI's: " + st.message);
 
+    put(v1 + "/nexus-config/credentials.json", "{\"logins\":");
+    st = check_secret_names(v1, home, lines);
+    ImportReport none;
+    check(st.code == StatusCode::Refused && st.message.find("credentials.json does not parse") != std::string::npos && !import(v1, home, t.path + "/v2-none", none).ok(),
+          "one that does not parse refuses: " + st.message);
+    put(v1 + "/nexus-config/credentials.json", "{}");
+
     // A store that does not open is found before v1 is ended, too.
     put(home + "/.config/nova-secrets/nexus-server.key", classic_key(fx::kClassicKeyHex));
     st = check_secret_names(v1, home, lines);

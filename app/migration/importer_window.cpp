@@ -102,6 +102,7 @@ public:
         quiet_.clear();
         quiet_by_default_ = false;
         sessions_ = {};
+        goals_.clear();
         V1Source* client = v1.client();
         if (client == nullptr) {
             notices_.push_back("v1's window directory was not given (--client), so unsent text, the order of the tabs, the "
@@ -111,6 +112,7 @@ public:
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
         for (const auto& [id, s] : store.sessions) sessions_[id] = {s.info.ai_name, s.info.account};
+        goals_ = v1.goals_unset();
         if (const Status st = read_tabs(*client); !st.ok()) return st;
         if (const Status st = read_scale(*client); !st.ok()) return st;
         if (const Status st = read_typed(*client); !st.ok()) return st;
@@ -468,6 +470,10 @@ private:
             late_.push_back("unsent text to an AI with no open conversation is not carried (" + homeless +
                                "): it is still in v1's composers.txt and kept-drafts.txt");
         }
+        for (const auto& [id, goal] : goals_) {   // below what stands there: nothing sets it but the person's Enter
+            std::string& draft = drafts[id].draft;
+            draft += (draft.empty() ? "/goal " : "\n\n/goal ") + goal;
+        }
         if (drafts.empty()) return;
 
         const bool held = std::any_of(drafts.begin(), drafts.end(), [](const auto& d) { return !d.second.held.empty(); });
@@ -528,6 +534,7 @@ private:
         std::string held, draft;
     };
     std::map<std::string, Unsent> parts_;
+    std::map<std::uint64_t, std::string> goals_;  // V1Source::goals_unset
     std::map<std::uint64_t, bool> quiet_;
     bool quiet_by_default_ = false;
     std::map<std::uint64_t, std::pair<std::string, std::string>> sessions_;  // v1's: the AI and the account

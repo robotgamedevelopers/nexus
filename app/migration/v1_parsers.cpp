@@ -937,7 +937,6 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
     }
 
     std::vector<V1Change> changes;
-    std::uint32_t skipped_changes = 0;
     for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
         const std::uint8_t kind = r.u8();
         std::vector<std::uint8_t> frame_buf;
@@ -982,8 +981,9 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
                 get_v1_archived(in, c.info);
             }
         } else if (framed) {
-            ++skipped_changes;
-            continue;
+            why = "its change " + std::to_string(i + 1) + " of " + std::to_string(n) + " is of kind " + std::to_string(kind) +
+                  ", which this import does not know: what it says would be lost";
+            return false;
         } else {
             why = "unknown unframed change kind";
             return false;
@@ -1010,15 +1010,6 @@ bool replay_v1_record_payload(const std::vector<std::uint8_t>& rec, V1StoreState
             out.sessions[session_id].info.ai_name = legacy_tab;
             out.sessions[session_id].info.harness = "claude";
         }
-    }
-
-    if (framed && n > 0 && skipped_changes == n) {
-        if (session_id == 0 || out.sessions.find(session_id) == out.sessions.end()) {
-            why = "skipped-only record names unknown session";
-            return false;
-        }
-        if (!client.empty()) out.raw_applied[client] = num;
-        return true;
     }
 
     if (!changes.empty()) {

@@ -281,6 +281,26 @@ void said_twice() {
     check(d.text == "One\n\nTwo", "else the saved one first: " + d.text);
 }
 
+// A goal whose conversation does not go on: its words are in that tab's prompt, below what was typed there, and not sent.
+void goal_in_the_prompt() {
+    for (const bool typed_there : {false, true}) {
+        TempDir t;
+        auto st = mig::testing::fixture_store_whole();
+        st.sessions[2].info.goal = "Mend the fence.";
+        fs::remove_all(t.path + "/v1");
+        mig::testing::make_v1_whole(t.path + "/v1", st);
+        fs::remove(t.path + "/client/composers.txt");
+        mig::testing::fixture_put(t.path + "/client/kept-drafts.txt", typed_there ? "nexus kept drafts 2\ndraft localhost birch 8\nAnd this\n" : "nexus kept drafts 2\n");
+        const auto rep = t.import();
+        ae::ComposerCheckpoint::Snapshot typed;
+        check(ae::ComposerCheckpoint(t.path + "/v2/l6-composers.bin").load(typed).ok() && typed.drafts.size() == 1, "what was typed loads");
+        check(typed.drafts[2].held_text.empty() && typed.drafts[2].text == (typed_there ? "And this\n\n/goal Mend the fence." : "/goal Mend the fence."),
+              "the goal's words are in birch's prompt: " + typed.drafts[2].text);
+        const std::string said = notices_of(rep, "sessions");
+        check(said.find("session 2 of birch: its goal was held") != std::string::npos && said.find("fence") == std::string::npos, "which names the tab: " + said);
+    }
+}
+
 // The window is linked to another machine's server, whose AIs have the names of this one's.
 void linked_elsewhere() {
     TempDir t;
@@ -465,6 +485,7 @@ int main(int argc, char** argv) {
     of_one_other_server();
     said_twice();
     linked_elsewhere();
+    goal_in_the_prompt();
     v1s_own(argv[1]);
     dashboards();
     older_files();

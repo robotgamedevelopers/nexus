@@ -57,4 +57,25 @@ with tempfile.TemporaryDirectory(dir=sys.argv[2]) as v1:
         r = subprocess.run([sys.executable, "-I", sys.argv[1], "--log", v1], capture_output=True, text=True)
         assert (r.returncode, r.stdout) == (int(wrong is not None), "") and (wrong or "") in r.stderr and bool(r.stderr) == bool(wrong), (what, r)
         print("ok  ", what)
+
+# The whole store read before v1 is ended: a change of a kind nobody knows stops it, at its place; v1 itself passes over it.
+def text(s):
+    return struct.pack("<I", len(s)) + s
+
+
+def change(kind):
+    return struct.pack("<BBQI", 3, 3, 1, 1) + bytes([kind]) + text(text(b"\x01\x01" + text(b"Words."))) + text(b"") + struct.pack("<Q", 0)
+
+
+with tempfile.TemporaryDirectory(dir=sys.argv[2]) as v1:
+    os.mkdir(os.path.join(v1, "store"))
+    body = struct.pack("<BBQII", 4, 4, 1, 0, 0)
+    with open(os.path.join(v1, "store/snapshot"), "wb") as f:
+        f.write(struct.pack("<4sIQII", b"NXSN", 1, AT, len(body), 0) + body)
+    for kind, wrong in ((1, None), (9, "store/log record 10002 at byte 63: its change 1 of 1 is of kind 9, which nobody here knows"), (3, "store does not read to its end")):
+        with open(os.path.join(v1, "store/log"), "wb") as f:
+            f.write(record(AT + 1, change(1)) + record(AT + 2, change(kind)))
+        r = subprocess.run([sys.executable, "-I", sys.argv[1], "--look", v1], capture_output=True, text=True)
+        assert (r.returncode, r.stdout) == (int(wrong is not None), "") and (wrong or "") in r.stderr and "Words" not in r.stderr, (kind, r)
+        print("ok   a change of kind", kind)
 print("engine_import_accept_log_test: passed")

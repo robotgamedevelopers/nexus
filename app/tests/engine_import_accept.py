@@ -246,6 +246,16 @@ def records(log, covers):
     return after
 
 
+def look(v1):
+    """v1's store as a whole, before v1 is ended: what stops the reading of it then stops it now. No word of it is in what is said."""
+    log_alone(v1)
+    try:
+        store(v1)
+    except (ValueError, KeyError, IndexError, TypeError, struct.error) as e:
+        said = str(e)  # this reader's own words name the file; another error may quote what it is about
+        raise ValueError(said if said.startswith("store/") else "store does not read to its end (%s)" % type(e).__name__)
+
+
 def log_alone(v1):
     """store/log against the snapshot's number, and nothing read of what is in them."""
     try:
@@ -285,12 +295,19 @@ def store(v1):
             name = r.str()
             applied[name] = r.u64()
     log = read(os.path.join(v1, "store", "log")) or b""
-    for _num, at, end in records(log, seq):
+    for num_of, at, end in records(log, seq):
         r = Reader(log[at:end])
         framed(r, "a record of store/log", 3)
         sid = r.u64()
-        for _ in range(r.u32()):
+        changes = r.u32()
+        for n in range(changes):
             kind, f = r.u8(), Reader(r.str())
+            if kind not in (1, 2, 3, 4, 5):
+                said = "store/log record %d at byte %d: its change %d of %d is of kind %d, which nobody here knows" % (num_of, at - 16, n + 1, changes, kind)
+                if not AS_V1:
+                    raise ValueError(said)
+                print(said + ": v1 passes over it", file=sys.stderr)
+                continue
             made = sid not in sessions
             if made:
                 sessions[sid] = Session()
@@ -597,7 +614,7 @@ def is_text(data):
         return False
 
 
-def window(client, sessions, listed):
+def window(client, sessions, listed, unset):
     """What of v1's window directory v2's window starts with (src/tab_order.h, policy/native/src/ui_layer.rs): each file as v1's
     own window reads it, and as though it were not there where v1 does not take it."""
     get = (lambda name: read(os.path.join(client, name))) if client else (lambda name: None)
@@ -654,14 +671,18 @@ def window(client, sessions, listed):
     known = {where for where, _ai in [*typed, *kept]} | {key.split(b" ")[0] for key in quiet}
     if not named and server not in known and len(known) == 1:
         server = known.pop()
-    lines = []
+    texts = {}
     for ai, sid in tabs.items():
         held, draft = (text if is_text(text) else b"" for text in typed.get((server, ai), (b"", b"")))
         late = next((text for text in kept.get((server, ai), ()) if is_text(text)), b"")
         if late:
             draft = late if draft in late else draft + b"\n\n" + late
         if held or draft:
-            lines.append(b"%d %s %s\n" % (sid, sha(held).encode(), sha(draft).encode()))
+            texts[sid] = held, draft
+    for sid, goal in unset.items() if client else ():  # below what stands there
+        held, draft = texts.get(sid, (b"", b""))
+        texts[sid] = held, draft + (b"\n\n" if draft else b"") + b"/goal " + goal
+    lines = [b"%d %s %s\n" % (sid, sha(held).encode(), sha(draft).encode()) for sid, (held, draft) in texts.items()]
     print("window order", sha(order), "selected", sha(selected), "scale", sha(scale), "drafts",
           len(lines), "sha256", sha(b"".join(sorted(lines))))
     lines = []
@@ -778,7 +799,7 @@ def settings_of(v1, sessions, applied):
     roster, accounts = rosters(v1)
     provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
     known = {a["name"].encode(): a for a in roster.get("ais", roster.get("friends", []))}
-    main, out = {}, []
+    main, out, drives, dropped = {}, [], {}, 0
     for sid in sorted(sessions):
         s = sessions[sid]
         ai, account = known.get(s.ai), s.account.decode()
@@ -793,14 +814,15 @@ def settings_of(v1, sessions, applied):
                     account, harness = given, provider[given]
             harness = harness if harness in HARNESSES else was
         model, effort = (s.model, s.effort) if harness == was else (b"", b"")
+        drives[sid], dropped = harness.encode(), dropped + (harness != was and bool(s.model or s.effort))
         out.append(b"%d %s %d %s %s %d %d\n" % (sid, s.ai, s.info.closed, harness.encode(),
                                               b" ".join(sha(x).encode() for x in (account.encode(), model, effort, s.info.name)), not s.info.auto,
                                               applied.get(b"nexus:stopped:" + s.ai, 0) % 2))
-    return out
+    return out, drives, dropped
 
 
-def homes(v1, sessions):
-    """What the import at the switch brings of v1's homes and memories, by v1's own rules for going on."""
+def on_with(v1, sessions):
+    """{session: the files of its conversation} of those that go on with it, by v1's own rules."""
     roster, accounts = rosters(v1)
     provider = {a["name"]: a.get("provider", "") for a in accounts.get("accounts", [])}
     ais = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}
@@ -811,7 +833,7 @@ def homes(v1, sessions):
     for sid in sorted(sessions):
         if not sessions[sid].info.closed and on_default(ais.get(sessions[sid].ai.decode()), sessions[sid]):
             first.setdefault(sessions[sid].ai, sid)
-    going, owed, files, lines = 0, 0, 0, []
+    out = {}
     for sid in sorted(sessions):
         s, d = sessions[sid], sessions[sid].driver
         ai, account, kind = ais.get(s.ai.decode()), s.account.decode(), s.harness.decode()
@@ -834,6 +856,18 @@ def homes(v1, sessions):
                                 kind == "grok" or (kind == "claude" and not (named and named[0]["machine"].lower().encode() in machines)), QUICK)
             if not any(re.search(READS[kind].format(re.escape(d.session.decode())), h) for h in held):
                 held = []
+        if held:
+            out[sid] = held
+    return out
+
+
+def homes(v1, sessions, on):
+    """What the import at the switch brings of v1's homes and memories."""
+    roster, _accounts = rosters(v1)
+    ais, free = {a["name"]: a for a in roster.get("ais", roster.get("friends", []))}, stopped(v1)
+    going, owed, files, lines = 0, 0, 0, []
+    for sid in sorted(sessions):
+        d, held = sessions[sid].driver, on.get(sid)
         if held:
             going, files = going + 1, files + len(held)
             lines += ["%d %s %s" % (sid, d.session.decode(), h) for h in held]
@@ -858,9 +892,9 @@ AS_V1 = "--as-v1" in sys.argv
 
 
 def main():
-    if sys.argv[1:2] == ["--log"] and len(sys.argv) == 3:
+    if sys.argv[1:2] in (["--log"], ["--look"]) and len(sys.argv) == 3:
         try:
-            log_alone(sys.argv[2])
+            (look if sys.argv[1] == "--look" else log_alone)(sys.argv[2])
         except (ValueError, struct.error) as e:
             sys.exit(str(e) or "store/snapshot is not v1's")
         return
@@ -878,6 +912,11 @@ def main():
         if s.harness not in (b"claude", b"codex", b"grok", b"antigravity", b"muse", b"mock"):
             s.info.kept = s.info.kept or not s.info.closed
             s.info.closed = True  # nothing of v2's can go on with it: archived
+    for s in sessions.values():  # listed by its first prompt, wherever that stands (src/server/durable.cpp archivedPage)
+        first = next((n for n, e in enumerate(s.entries) if e[0] == 0), len(s.entries))
+        if s.info.closed and not (s.info.name or s.info.harness_name or s.info.prompt_name) and first < shown(s.entries):
+            line = s.entries[first][1].strip(b" \t\n\r\f\v").partition(b"\n")[0].strip(b" \t\n\r\f\v").decode(errors="surrogateescape")
+            s.info.prompt_name = (line[:48] + ("\u2026" if len(line) > 48 else "")).encode(errors="surrogateescape")
     # What v2 is to have of each entry: what it is, its marks, its time and its words. A kind v1 does not know it shows as a notice.
     letter, kinds = {0: b"P", 1: b"A", 3: b"T", 5: b"B"}, dict.fromkeys((b"P", b"A", b"N", b"T", b"B"), 0)
     print("sessions", len(sessions), "next", following)
@@ -903,7 +942,8 @@ def main():
         print("session", sid, "entries", len(seen), "timed", timed, "sha256", h.hexdigest())
     tabs(v1, sessions)
     print("entries person", kinds[b"P"], "ai", kinds[b"A"], "notice", kinds[b"N"], "tool", kinds[b"T"], "bus", kinds[b"B"])
-    print("settings", len(sessions), "sha256", sha(b"".join(sorted(settings_of(v1, sessions, applied)))))
+    lines, drives, dropped = settings_of(v1, sessions, applied)
+    print("settings", len(sessions), "sha256", sha(b"".join(sorted(lines))))
 
     duty = {}
     for ai, n, (what, since, until, note), _count in kept(applied, b"nexus:duty:", 4):
@@ -936,6 +976,7 @@ def main():
         return again + [w for w in rest if w in mine or w.split(b"\n\n(From nexus: ")[0] in mine]
 
     # Each session's copy of each message, as v1's next start would find it (src/sync/hub.cpp readHeld, holds).
+    cleared_mail = 0
     copies, lines, stage = {}, [], {"delivered": 0, "returned": 0, "held": 0}
     order = ["delivered", "returned", "held"]
     for sid in sorted(sessions):
@@ -953,6 +994,7 @@ def main():
             elif native and applied.get(b"nexus:held:" + at) and not applied.get(b"nexus:mail:" + at):
                 left = applied.get(b"nexus:merge-moved:" + at, 0) % 2 or applied.get(b"nexus:merge-mail-back:" + at)
                 became = "elsewhere" if left or n < start else "held"  # cleared: v1's readHeld finds it no more
+                cleared_mail += not left and n < start
             elif (native and n >= start and s.ai in gone and not s.info.closed and s.driver.turn and mid in s.driver.mail
                   and applied.get(b"nexus:mail:" + at)):
                 became = "returned"
@@ -1072,7 +1114,16 @@ def main():
           sha(b"".join(sorted(lines))))
     if len(sys.argv) < 4:
         print("v1's window: not looked at (its directory was not given)", file=sys.stderr)
-    window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, listed)
+    going = on_with(v1, sessions)
+    # A goal its harness held in a conversation that does not go on is nowhere set: its words are in the tab's prompt.
+    unset = {sid: s.info.goal for sid, s in sessions.items() if s.info.goal and not s.info.closed and sid not in going and not s.info.goal_next
+             and drives[sid] in (b"claude", b"codex", b"grok")}
+    window(sys.argv[3] if len(sys.argv) == 4 else None, sessions, listed, unset)
+    # What the import leaves out on purpose, by this reader's own rules: its notices say as many.
+    before = [n for n in (sum(e[0] != 4 for e in s.entries[:shown(s.entries)]) for s in sessions.values()) if n]
+    print("left_out cleared", sum(before), "tabs", len(before), "mail", cleared_mail, "settings", dropped, "goals", len(unset), "unsent",
+          sum(s.info.closed and not s.info.kept and bool(s.driver.goes_on or s.driver.waiting or s.queue) for s in sessions.values()),
+          "cut", sum(len(e[1]) > 32 << 20 for s in sessions.values() for e in s.entries[shown(s.entries):]))
     if len(sys.argv) == 2:
         print("the login's own secrets: not looked at (its home was not given)", file=sys.stderr)
     held = secrets(v1, sys.argv[2] if len(sys.argv) > 2 else None)
@@ -1161,7 +1212,7 @@ def main():
     one = next((f for mine in files for f in mine if f), b"")
     print("identities", int(bool(one)), "sha256", sha(one), "ais", len(known), "without_definition",
           sum(not all(mine) for mine in files))
-    homes(v1, sessions)
+    homes(v1, sessions, going)
     print("roster", sha((read(os.path.join(config, "accounts.json")) or b"") + b"\n" + (roster or b"")))
 
 

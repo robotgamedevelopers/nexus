@@ -475,6 +475,20 @@ int counts(const std::string& dir, bool quick = false) {
                 mig::sha256_hex_str(slurp(dir + "/tab-order.txt")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/l6-roster-selection.bin")).c_str(),
                 mig::sha256_hex_str(slurp(dir + "/text-scale.txt")).c_str(), lines.size(), sorted_sha(lines).c_str());
+    // What was left out on purpose, as the import told the person of it: the counter of v1 has it by its own rules.
+    std::size_t cleared = 0, tabs = 0, mail = 0, settings = 0, unset = 0, unsent = 0, cut = 0;
+    std::istringstream receipt(slurp(dir + "/" + mig::kImportReceiptName));
+    for (std::string line; std::getline(receipt, line);) {
+        const auto has = [&](const char* what) { return line.find(what) != std::string::npos; };
+        if (line.rfind("notice\t", 0) != 0 || !has(mig::kCameWithout)) continue;
+        if (const auto at = line.find(mig::kLeftCleared); at != std::string::npos) {
+            cleared += std::strtoull(line.c_str() + line.find(mig::kCameWithout) + std::string(mig::kCameWithout).size(), nullptr, 10);
+            tabs += std::strtoull(line.c_str() + at + std::string(mig::kLeftCleared).size(), nullptr, 10);
+        }
+        mail += has(mig::kLeftClearedMail), settings += has(mig::kLeftSettings), unset += has(mig::kLeftGoal);
+        unsent += has(mig::kLeftUnsent), cut += has(mig::kLeftCut);
+    }
+    std::printf("left_out cleared %zu tabs %zu mail %zu settings %zu goals %zu unsent %zu cut %zu\n", cleared, tabs, mail, settings, unset, unsent, cut);
     // "<server> <session> <AI> <account>" and 0 or 1: without the server's id, drawn anew at each import, and the account.
     lines.clear();
     std::istringstream rows(slurp(dir + "/session-quiet.txt"));
@@ -715,6 +729,22 @@ int main(int argc, char** argv) {
         birch.exhausted_accounts = {"acct-south", "acct-west"};     // what its request reached the limits of
         birch.model_limit_pending = true;
         mig::testing::add_every_entry(st, 4);
+        // What is left out on purpose: a goal held by a conversation that is not there, settings of another harness, and a session
+        // closed for good with a prompt that never went.
+        st.sessions[2].info.goal = "Mend the fence.";
+        mig::V1Session& turned = st.sessions[5];
+        turned.id = 5;
+        turned.info = st.sessions[1].info;
+        turned.info.goal.clear();
+        turned.info.name = "turned";
+        turned.info.harness = "codex";
+        mig::V1Session& shut = st.sessions[6] = st.sessions[3];
+        shut.id = 6;
+        shut.info.archived = false;
+        shut.info.archived_ms = 0;
+        shut.transcript.clear();
+        shut.queue = {"Count them again."};
+        st.next_session = 7;
         mig::testing::make_v1_whole(v1, st);
         mig::testing::make_v1_given(v1);
         const std::string given = slurp(v1 + "/drivers");

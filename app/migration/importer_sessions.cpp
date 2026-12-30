@@ -235,18 +235,38 @@ public:
         }
         if (store_.sessions.empty()) return Status::Ok();
         if (const Status st = plan_vendor_homes(v1, store_, has_roster_ ? &roster_ : nullptr, homes_); !st.ok()) return st;
+        std::size_t cleared = 0, tabs = 0;
+        std::string which;
         for (auto& [id, s] : store_.sessions) {
             const std::size_t shown = v1_context_start(s.transcript);
+            // v1's server drops them as it opens its store, and has nothing left that shows them (v1.0.80 src/server/durable.cpp:94).
+            const auto before = static_cast<std::size_t>(std::count_if(s.transcript.begin(), s.transcript.begin() + static_cast<std::ptrdiff_t>(shown),
+                                                                       [](const V1Entry& e) { return e.kind != kV1ContextBoundary; }));
+            if (before != 0) {
+                cleared += before;
+                ++tabs;
+                which += (which.empty() ? "" : ", ") + v1_tab(id, s.info) + " " + std::to_string(before);
+            }
             for (std::size_t i = shown; i < s.transcript.size(); ++i) {
                 std::string& text = s.transcript[i].text;
                 if (text.size() <= kCutAt) continue;
-                read_notices_.push_back(std::string(kCameWithout) + "session " + std::to_string(id) + " of " + s.info.ai_name + ": its entry " +
-                                        std::to_string(i + 1 - shown) + " is " + std::to_string(text.size()) + " bytes, and comes with its beginning");
+                read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftCut + ": number " + std::to_string(i + 1 - shown) + ", of " +
+                                        std::to_string(text.size()) + " bytes. All of it stays in v1's store");
                 text = cut_entry(text);
             }
         }
+        if (cleared != 0) {
+            read_notices_.push_back(kCameWithout + std::to_string(cleared) + (cleared == 1 ? " entry" : " entries") + kLeftCleared + std::to_string(tabs) +
+                                    (tabs == 1 ? " tab" : " tabs") + ": v1 shows them no more, and they stay in its store, " + v1.root() + "/store: " + which);
+        }
         // Built here, before --to is touched, so that a session v2's store cannot hold refuses with nothing written.
         build();
+        for (const auto& [id, goal] : goals_unset_) {
+            read_notices_.push_back(kCameWithout + v1_tab(id, store_.sessions.at(id).info) + kLeftGoal +
+                                    (v1.client() != nullptr ? ": its words stand in the tab's prompt, not sent; Enter sets it again"
+                                                            : ": set it again with /goal; its words stay in v1's store"));
+        }
+        v1.keep_goals_unset(goals_unset_);
         for (const auto& snap : snaps_) {
             const std::string who = "import: sessions: v1 session " + snap.config.session_id + " of " + snap.config.ai_name;
             const std::string most = " bytes, over the " + std::to_string(store::kMaxValueBytes) + " v2's store holds in one record";
@@ -380,7 +400,7 @@ private:
         bus::BusState& bs = bs_;
         std::map<std::string, std::uint64_t> uid_of;
         std::uint64_t last_id = 0;
-        std::string goals_lost;
+        goals_unset_.clear();
         std::map<HomeResume, std::vector<std::uint64_t>> afresh;
         for (const auto& [id, s] : store_.sessions) {
             last_id = std::max(last_id, id);
@@ -435,6 +455,12 @@ private:
             // Going on with another harness keeps nothing of the old one's: its model and effort go with it,
             // as settle_account clears them (engine.cpp).
             if (snap.config.harness != before_harness) {
+                if (!snap.config.model.empty() || !snap.config.effort.empty()) {
+                    read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftSettings + ": v1 had " +
+                                            (snap.config.model.empty() ? "" : "the model " + snap.config.model + " ") +
+                                            (snap.config.effort.empty() ? "" : "the effort " + snap.config.effort + " ") + "for " + s.info.harness +
+                                            ", and its account " + on.account + " is of " + on.provider);
+                }
                 snap.config.model.clear();
                 snap.config.effort.clear();
             }
@@ -458,7 +484,7 @@ private:
                     snap.goal = s.info.goal;
                     snap.goal_next_ms = s.info.goal_next_ms;
                 } else {
-                    goals_lost += (goals_lost.empty() ? "" : ", ") + std::to_string(id);
+                    goals_unset_[id] = s.info.goal;
                 }
             }
             std::uint64_t turns = 0;
@@ -492,10 +518,14 @@ private:
                     snaps_.back().transcript.push_back(std::move(said));
                 }
                 if (unsent != 0) {
-                    read_notices_.push_back("session " + std::to_string(id) + " is archived with " +
-                                            std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s") +
-                                            " never sent: " + (s.info.archived ? "in the conversation, as v1 lists them when it is opened again"
-                                                                                    : "it was closed for good, and v1 never opens it again"));
+                    const std::string many = std::to_string(unsent) + " prompt" + (unsent == 1 ? "" : "s");
+                    if (s.info.archived) {
+                        read_notices_.push_back(v1_tab(id, s.info) + " is archived with " + many + " never sent: in the conversation, as v1 lists them "
+                                                "when it is opened again");
+                    } else {
+                        read_notices_.push_back(kCameWithout + v1_tab(id, s.info) + kLeftUnsent + ": " + many +
+                                                ". v1 never opens it again, and their words stay in v1's store");
+                    }
                 }
                 continue;
             }
@@ -553,10 +583,6 @@ private:
             bs.ais.push_back(std::move(ep));
         }
         bs.next_session_id = std::max(store_.next_session, last_id + 1);
-        if (!goals_lost.empty()) {
-            read_notices_.push_back("the goal of session " + goals_lost + " was held by a conversation that does not go on: set it again "
-                                    "with /goal");
-        }
         for (const auto& [why, ids] : afresh) {
             std::string line = std::to_string(ids.size()) + (ids.size() == 1 ? " session starts" : " sessions start") +
                                " afresh, given a summary with the next prompt: ";
@@ -611,6 +637,7 @@ private:
     std::vector<std::pair<std::string, store::Bytes>> pending_;
     bus::BusState bs_;
     std::vector<std::string> read_notices_, notices_;
+    std::map<std::uint64_t, std::string> goals_unset_;
     KindTally tally_;
 };
 

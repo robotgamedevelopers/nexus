@@ -194,6 +194,10 @@ public:
     // parsed once, and every kind has the same.
     const std::shared_ptr<const V1StoreState>& session_store() const noexcept { return session_store_; }
     void keep_session_store(std::shared_ptr<const V1StoreState> s) { session_store_ = std::move(s); }
+    // The goals no conversation holds any more, by session (importer_sessions.cpp): their words go into the tab's prompt
+    // (importer_window.cpp), not sent.
+    const std::map<std::uint64_t, std::string>& goals_unset() const noexcept { return goals_unset_; }
+    void keep_goals_unset(std::map<std::uint64_t, std::string> goals) { goals_unset_ = std::move(goals); }
 
     // The run's --mas-owner and --workspace-org (ImportOptions), empty when not given.
     const std::string& mas_owner() const noexcept { return mas_owner_; }
@@ -349,6 +353,7 @@ private:
     std::vector<DirSeen> dirs_seen_;
     std::string mas_owner_, workspace_org_, profile_;
     std::shared_ptr<const V1StoreState> session_store_;
+    std::map<std::uint64_t, std::string> goals_unset_;
     bool sealed_ = false;
     bool stopped_ = false;
     std::string to_;

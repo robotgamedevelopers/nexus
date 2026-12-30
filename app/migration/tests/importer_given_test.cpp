@@ -239,7 +239,7 @@ void untrusted() {
     fs::create_symlink("log.jsonl", r.v1 + "/cairn/1/other.jsonl");
     fs::create_hard_link(r.v1 + "/cairn/1/log.jsonl", r.v1 + "/cairn/1/log2");
     fixture_put(r.v1 + "/reserve/capacity", "many\n");
-    fixture_put(r.v1 + "/nexus-config/credentials.json", "{\"version\":");
+    check(::chmod((r.v1 + "/nexus-config/credentials.json").c_str(), 0666) == 0, "chmod");
     fixture_put(r.v1 + "/drivers", "driver claude /made/up/node /made/up/main.js --claude /made/up/old-claude\n"
                                    "driver claude /made/up/node /made/up/main.js\n"
                                    "primary-driver codex [\"/made/up/python\", \"--binary\", \"/made/up/two  words\"]\n"

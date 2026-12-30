@@ -203,4 +203,10 @@ std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept {
     return 0;
 }
 
+std::string v1_tab(std::uint64_t id, const V1SessionInfo& info) {
+    std::string name = info.name.empty() ? info.harness_name : info.name;
+    for (char& c : name) c = static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    return "session " + std::to_string(id) + " of " + info.ai_name + (name.empty() ? "" : " (\"" + name + "\")");
+}
+
 }  // namespace nexus::app::migration

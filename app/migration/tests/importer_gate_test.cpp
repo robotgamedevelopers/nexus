@@ -401,7 +401,7 @@ void as_v1_starts() {
     ImportReport irep;
     check(run_import(o, irep).ok(), "the import succeeds");
     check(std::any_of(irep.notices.begin(), irep.notices.end(),
-                      [](const auto& n) { return n.second.find("session 3 is archived with 2 prompts") == 0; }),
+                      [](const auto& n) { return n.second.find("session 3 of alder (\"old-work\") is archived with 2 prompts") == 0; }),
           "the archived session's prompts are a notice");
     {
         auto files = store::make_os_fs();
@@ -512,7 +512,8 @@ void goals_go_on() {
     ImportReport irep;
     const Status in = run_import(o, irep);
     check(in.ok() && std::any_of(irep.notices.begin(), irep.notices.end(), [](const auto& n) {
-              return n.second.find("the goal of session 2 was held by a conversation that does not go on") == 0 &&
+              return n.second.find("session 2 of birch: its goal was held by a conversation that does not go on: its words stand in the tab's prompt, not sent") !=
+                         std::string::npos &&
                      n.second.find("fence") == std::string::npos;
           }),
           "the import says whose goal is to be set again, and not what it is: " + in.message);

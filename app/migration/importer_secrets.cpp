@@ -388,9 +388,9 @@ private:
         JsonValue doc;
         const bool parsed = parse_json(text, doc, /*reject_duplicate_keys=*/true).ok();
         const JsonValue* ais = parsed ? doc.find("ais") : nullptr;
-        if (!parsed || (ais != nullptr && !ais->is_object())) {
-            notices_.push_back("nexus-config/credentials.json does not parse, so no AI is given its bot, mailbox or account");
-            return Status::Ok();
+        if (!parsed || !doc.is_object() || (ais != nullptr && !ais->is_object())) {
+            return Status::Refused("import: secrets: nexus-config/credentials.json does not parse, so nobody knows which secret each AI uses",
+                                   "mend the file in v1");
         }
         const auto text_of = [](const JsonValue* v) { return v != nullptr && v->is_string() ? v->s : std::string(); };
         read_logins(doc, ais);
