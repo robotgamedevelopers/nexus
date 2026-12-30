@@ -449,7 +449,7 @@ int counts(const std::string& dir, bool quick = false, bool released = false) {
         }
     }
     std::printf("wakes %zu repeating %zu sha256 %s\n", lines.size(), repeating, sorted_sha(lines).c_str());
-    std::printf("numbers note %llu epoch %s\n", ull(meta.next_note_id), sha(meta.epoch).c_str());
+    std::printf("numbers note %llu epoch %s\n", ull(meta.next_note_id), sha(meta.epoch == bus::BusState{}.epoch ? std::string() : meta.epoch).c_str());  // v2 has one from the first, v1 with its first note
 
     lines.clear();
     std::uint64_t owing = 0, open = 0, waiting = 0, queued = 0, working = 0;
