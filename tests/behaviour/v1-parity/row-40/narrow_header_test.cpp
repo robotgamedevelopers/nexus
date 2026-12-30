@@ -156,6 +156,38 @@ void layoutCase(const Row& r) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row40_narrow_header");
+    // The narrow header is not v1s: no clock width or lane width (row 4.22).
+    v1p::expected_fail({
+        {"desktop_520_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"desktop_520_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"desktop_520_first", "the narrow header is not v1s: no clock width or lane width"},
+        {"desktop_390_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"desktop_390_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"desktop_390_first", "the narrow header is not v1s: no clock width or lane width"},
+        {"pad_520_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"pad_520_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"pad_390_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"pad_390_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"single_520_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"single_520_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"single_390_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"single_390_8", "the narrow header is not v1s: no clock width or lane width"},
+        {"resize_740_to_360_last", "the narrow header is not v1s: no clock width or lane width"},
+        {"resize_740_to_360_last_account", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/roomy", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/narrow_390", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/narrow_fits_tight", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/pill_eats_date", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/pill_wider_lane", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/right_margin_only", "the narrow header is not v1s: no clock width or lane width"},
+        {"clock-budget/unmeasured", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/visible_stays", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/off_right_scrolls", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/off_left_scrolls", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/resize_shrinks_lane", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/pill_wider_than_lane", "the narrow header is not v1s: no clock width or lane width"},
+        {"reveal-offset/already_scrolled_ok", "the narrow header is not v1s: no clock width or lane width"},
+    });
     SETUP(argc == 2, std::string("usage: ") + argv[0] + " <fixture-dir>");
     const std::string dir = argv[1];
     std::vector<Row> layouts, budget, reveal;
