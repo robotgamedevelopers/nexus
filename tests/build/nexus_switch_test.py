@@ -132,7 +132,7 @@ def way(root, what, words):
             loaded.touch()
             way(root, "open", [app])
         elif not loaded.exists():
-            sys.exit(3)
+            sys.exit(113)
         elif words[0] == "bootout":
             loaded.unlink()
             lock = root / "v2/client.sock.lock"

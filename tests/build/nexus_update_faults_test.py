@@ -196,7 +196,14 @@ def opened_again():
         asked.append(pid)
         if pid == 9:
             runs[0] = 0
-    tool.children, tool.any_there, tool.holder = lambda pid: {"--app-server": pid + 1}, lambda pids: bool(runs[0]), looked
+    failed = []
+
+    def children(pid):
+        if pid == 9 and not failed:
+            failed.append(pid)
+            raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
+        return {"--app-server": pid + 1}
+    tool.children, tool.any_there, tool.holder = children, lambda pids: bool(runs[0]), looked
     tool.time.sleep, tool.time.monotonic, os.kill = lambda s: None, lambda: 0, ask
     said, os.write = [], lambda fd, words: said.append(words.decode()) or len(words)
     try:
@@ -206,7 +213,7 @@ def opened_again():
         with_case(check)
     finally:
         os.write, tool.time.sleep, tool.time.monotonic, os.kill = write, sleep, monotonic, kill
-    assert asked == [7, 9] and "opened again meanwhile (process 9)" in said[0], (asked, said)
+    assert failed and asked == [7, 9] and "opened again meanwhile (process 9)" in said[0], (asked, said)
     print("ok   a nexus that launchd opens again while the update waits for its end: asked to end too")
 
 

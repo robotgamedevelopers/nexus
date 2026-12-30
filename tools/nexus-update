@@ -182,8 +182,8 @@ class Update:
         while self.there(family):
             again = self.opened_again(family)
             if again:
-                say(f"nexus was opened again meanwhile (process {again}): it is asked to end too")
-                family += [again, *children(again).values()]
+                say(f"nexus was opened again meanwhile (process {again[0]}): it is asked to end too")
+                family += again
             if time.monotonic() - began > told:
                 say(f"nexus (processes {' '.join(map(str, family))}) has not ended after {told} s; it was asked to, and is waited for. "
                     "Does it hang: SWITCH-STEPS.md, F1, says from when on `kill -9` of these is right. This then goes on by itself")
@@ -192,16 +192,17 @@ class Update:
         say(f"nexus has ended (process {pid})")
 
     def opened_again(self, family):
-        """The number of another nexus than the one that was asked, which is asked now: launchd opens it again when it crashed as
-        it ended, or was killed because it hung. 0: none."""
+        """The processes of another nexus than the one that was asked, which is asked now: launchd opens it again when it crashed as
+        it ended, or was killed because it hung. None: there is none, or this look failed and the next one finds it."""
         try:
             pid = holder(self.state)
             if pid <= 0 or pid in family:
-                return 0
+                return []
+            those = [pid, *children(pid).values()]
             os.kill(pid, signal.SIGTERM)
-            return pid
+            return those
         except (OSError, ValueError):
-            return 0
+            return []
 
     def there(self, family):
         """Whether nexus or one of these processes is there. A look that fails says nothing, and is taken again: it was asked to

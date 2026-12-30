@@ -162,6 +162,30 @@ def main():
             seen = next(iter(server.values())).split(" PATH=", 1)[-1].split(" ")[0]
             check(seen == f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{BARE}",
                   f"with a shell that hangs it has v1's three places ({time.monotonic() - began:.1f} s): {seen}")
+            # As launchd starts it beside one that was opened by hand: it holds still, ends when that one is quit, and is there when
+            # that one crashes.
+            item = {**env, "XPC_SERVICE_NAME": "com.robotgamedevelopers.nexus-client"}
+            both = scratch / "both"
+
+            def behind():
+                started.append(nexus(both))
+                wait_for("the one opened by hand", 60, lambda: servers(both) and (both / "store").is_dir())
+                started.append(subprocess.Popen([PROGRAM, "--headless", "--state-dir", str(both)], env=item,
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True))
+                time.sleep(3)
+                check(started[-1].poll() is None and len(servers(both)) == 1, "the login item beside one opened by hand holds still")
+                return started[-2:]
+            first, job = behind()
+            first.send_signal(signal.SIGTERM)
+            check(first.wait(60) == 0 and job.wait(60) == 0 and not servers(both), "that one is quit: the login item ends too, and nothing runs")
+            first, job = behind()
+            before = set(servers(both))
+            first.kill()
+            first.wait()
+            wait_for("the login item's own server", 60, lambda: set(servers(both)) - before)
+            check(job.poll() is None, "that one crashed: the login item is nexus now")
+            job.send_signal(signal.SIGTERM)
+            check(job.wait(60) == 0, "and ends with 0 when it is asked")
             # Asked to end while it is only starting: an end like any other, for launchd opens one that a signal ended again.
             early = scratch / "early"
             started.append(nexus(early))
@@ -181,7 +205,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()
-            wait_for("every server to end", 60, lambda: not servers(state) and not servers(scratch / "other"))
+            wait_for("every server to end", 60, lambda: not any(servers(scratch / name) for name in ("state", "other", "both", "early")))
 
     if failures:
         sys.exit(f"{len(failures)} failed")

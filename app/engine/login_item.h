@@ -6,6 +6,8 @@
 #pragma once
 
 #include <cstring>
+#include <functional>
+#include <string>
 
 namespace nexus::app::engine {
 
@@ -25,8 +27,28 @@ inline bool hands_to_login_item(int argc, bool by_login_item) { return argc <= 1
 // seconds, with the same notice each time.
 inline int refused_exit(int status, bool by_login_item) { return by_login_item ? 0 : status; }
 
-// Has launchd start it now, unless it runs. False: launchd does not have it (it is turned off, or was not loaded since the
-// login), or did not answer in ten seconds.
-bool login_item_opened();
+// The login item in the file `plist` runs `program`, and again after a crash. v1's, or one for another copy, is not that.
+#if defined(__APPLE__)
+bool login_item_runs(const std::string& plist, const std::string& program);
+#endif
+
+// Has launchd start it now, unless it runs. refused: launchd does not have it (it is turned off, or was not loaded since the
+// login). silent: no answer in that time, and it may start it yet.
+enum class Asked { opened, refused, silent };
+Asked ask_launchd(const std::string& launchctl, int ask_ms);
+
+// What a person's start comes to. A silent launchd is asked once more, just before this one would stay: one that was only slow
+// has the item running by then, and this gives way. `say`, where it stays: what the person is told.
+struct HandOver {
+    bool leaves = false;
+    std::string say;
+};
+HandOver hand_over(const std::function<Asked()>& ask);
+
+// For the login item that finds another nexus: it holds still until that one, which has `lock`, has ended, and says how. A nexus
+// that ends in order takes its number out of its lock (core/platform/posix.cpp Lock::release), and one that crashed cannot. So
+// launchd's comes up after the crash of one it did not start, and a nexus that was quit stays so.
+enum class Ended { in_order, crashed, unknown };
+Ended holder_ended(const std::string& lock);
 
 }  // namespace nexus::app::engine

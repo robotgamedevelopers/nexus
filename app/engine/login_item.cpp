@@ -3,25 +3,29 @@
 #include "app/engine/walled_runner.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <string>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
 namespace nexus::app::engine {
 
-bool login_item_opened() {
+Asked ask_launchd(const std::string& launchctl, int ask_ms) {
 #if defined(_WIN32)
-    return false;
+    (void)launchctl;
+    (void)ask_ms;
+    return Asked::refused;
 #else
-    constexpr int kAskMs = 10000;
     // The walled runner's own way of running a program, with no wall, as shell_setup.cpp's.
     WalledPreparedSpawn run;
     run.unwalled = true;
-    run.argv = {"/bin/launchctl", "kickstart", "gui/" + std::to_string(::getuid()) + "/" + kLoginItem};
+    run.argv = {launchctl, "kickstart", "gui/" + std::to_string(::getuid()) + "/" + kLoginItem};
     run.base_environment = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin"};
     run.working_directory = "/";
     const auto start = std::chrono::steady_clock::now();
@@ -32,8 +36,36 @@ bool login_item_opened() {
     };
     const std::atomic<bool> never{false};
     WalledBackendOutcome out;
-    const auto status = make_os_walled_process_backend()->execute(run, {}, kAskMs, never, with, out);
-    return status.ok() && out.launched && !out.timed_out && !out.signaled && out.exit_code == 0;
+    const auto status = make_os_walled_process_backend()->execute(run, {}, static_cast<std::uint64_t>(ask_ms), never, with, out);
+    if (!status.ok() || !out.launched) return Asked::refused;
+    if (out.timed_out || out.signaled) return Asked::silent;
+    return out.exit_code == 0 ? Asked::opened : Asked::refused;
+#endif
+}
+
+HandOver hand_over(const std::function<Asked()>& ask) {
+    auto said = ask();
+    if (said == Asked::silent) said = ask();
+    if (said == Asked::opened) return {true, {}};
+    const std::string why = said == Asked::refused ? "macOS did not start nexus as its login item, so nexus will not be opened again"
+                                                   : "macOS did not answer, so nexus may not be opened again";
+    return {false, why + " by itself after a crash. To put that right: allow nexus in System Settings, General, Login Items, "
+                         "log out and in again, and open nexus"};
+}
+
+Ended holder_ended(const std::string& lock) {
+#if defined(_WIN32)
+    (void)lock;
+    return Ended::unknown;
+#else
+    const int fd = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return Ended::unknown;
+    int taken = 0;
+    while ((taken = ::flock(fd, LOCK_EX)) != 0 && errno == EINTR) {}
+    char number = 0;
+    const ssize_t got = taken == 0 ? ::pread(fd, &number, 1, 0) : -1;
+    ::close(fd);
+    return got < 0 ? Ended::unknown : got == 0 ? Ended::in_order : Ended::crashed;
 #endif
 }
 

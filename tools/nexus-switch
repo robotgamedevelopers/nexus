@@ -747,15 +747,35 @@ class Run:
             off = re.search(r'"%s" => (disabled|true)' % re.escape(ITEM), self.launchd("print-disabled", "gui/%d" % os.getuid())[1])
             ask("launchd may open v2's app, and again after a crash", not off, off and "NO: nexus's login item is turned off. System Settings, "
                 "General, Login Items: allow nexus in the background")
+            there, said = self.job()
+            ask("launchd says whether it has nexus's login item", there is not None, "NO: " + said if there is None else "")
         return wrong
 
     def has_launchd(self):
         """A test names its own launchctl, and one that names another `open` alone gets none."""
         return "launchctl" in self.ways or sys.platform == "darwin" and "open-app" not in self.ways
 
-    def launchd(self, verb, target):
-        r = self.ask(self.way("launchctl", ["/bin/launchctl"]) + [verb, target], 120, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    def launchd(self, verb, target, seconds=30):
+        r = self.ask(self.way("launchctl", ["/bin/launchctl"]) + [verb, target], seconds, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return r.returncode, r.stdout.strip()
+
+    @staticmethod
+    def target():
+        return "gui/%d/%s" % (os.getuid(), ITEM)
+
+    def job(self):
+        """Whether launchd has the login item, and its words: True, False, or None where the question had no answer."""
+        try:
+            code, said = self.launchd("print", self.target())
+        except (OSError, Stop) as e:
+            return None, str(e)
+        # 113: "Could not find service". 112 is that there is no such login, and anything else no answer either.
+        return {0: True, 113: False}.get(code), "" if code == 0 else "exit %d, %s" % (code, " ".join(said.split())[-200:])
+
+    def launchd_answers(self):
+        there, said = self.job() if self.has_launchd() else (False, "")
+        if there is None:
+            raise Stop("launchd does not say whether it has nexus's login item (%s): `launchctl print %s` asks it" % (said, self.target()))
 
     @staticmethod
     def item():
@@ -763,7 +783,7 @@ class Run:
 
     def take_item(self):
         """The login item made v2's, v1's kept in WORK: the command that has launchd open the app, and the log it then has. None:
-        launchd does not do it here."""
+        its file cannot be written, or there is no launchd here."""
         if not self.has_launchd():
             return None
         at, kept, log = self.item(), self.path("login-item.plist"), os.path.join(os.path.dirname(self.work), "updates/nexus.log")
@@ -778,44 +798,77 @@ class Run:
             if "item" not in self.s:
                 had = os.path.lexists(at)
                 if had:
-                    shutil.copy2(at, kept, follow_symlinks=False)
+                    self.lay(at, kept)
                 self.s["item"] = had
                 self.save()
+        except OSError as e:
+            say("  the login item was not made v2's: %s" % e)
+            return None
+        self.drop_item()  # v1's, which launchd has since the login
+        try:
             for d in (os.path.dirname(at), os.path.dirname(log)):
                 os.makedirs(d, exist_ok=True)
             os.close(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))  # launchd would make it readable to all
             with open(at + ".new", "wb") as f:
                 plistlib.dump(job, f)
             os.replace(at + ".new", at)
-            self.drop_item()
-        except (OSError, Stop) as e:
+        except OSError as e:
             say("  the login item was not made v2's: %s" % e)
             return None
         return self.way("launchctl", ["/bin/launchctl"]) + ["bootstrap", "gui/%d" % os.getuid(), at], log
 
-    def drop_item(self):
-        """launchd forgets the login item until the next login, and opens nothing more. An app of its that runs is asked to end."""
-        if "item" in self.s:
-            target = "gui/%d/%s" % (os.getuid(), ITEM)
-            self.launchd("bootout", target)
-            until(self.patience(10), lambda: self.launchd("print", target)[0])
+    @staticmethod
+    def lay(at, to):
+        """A copy of a login item, whole or not at all."""
+        if os.path.lexists(to + ".new"):
+            os.unlink(to + ".new")
+        shutil.copy2(at, to + ".new", follow_symlinks=False)
+        os.replace(to + ".new", to)
+
+    def drop_item(self, sure=True):
+        """launchd forgets the login item until the next login, and opens nothing more. An app of its that runs is asked to end, and
+        is there as long as that takes. `sure`: this goes on only once launchd says that it does not have it."""
+        if "item" not in self.s:
+            return
+        try:
+            code, _said = self.launchd("bootout", self.target(), 120)
+        except (OSError, Stop):
+            code = None
+        if not sure:
+            return
+        last = [None, ""]
+
+        def gone():
+            last[:] = self.job()
+            return last[0] is False
+        if not until(self.patience(80 if code in (0, errno.EINPROGRESS, 36) else 10), gone):
+            raise Stop("%s, and nothing is opened beside what it may open. Type `launchctl bootout %s` (that there is no such process is "
+                       "right), then the same again" % (
+                           "launchd has nexus's login item still" if last[0] else "launchd does not say whether it has nexus's login item (%s)" % last[1],
+                           self.target()))
 
     def item_back(self):
-        """v1's login item as it was, for the next login; none, where it had none."""
+        """v1's login item as it was, for the next login; none, where it had none. Until that is done it stays noted."""
         if "item" not in self.s:
             return
         at, kept = self.item(), self.path("login-item.plist")
         try:
-            if self.s["item"]:
-                shutil.copy2(kept, at + ".new", follow_symlinks=False)
-                os.replace(at + ".new", at)
-            elif os.path.lexists(at):
-                os.unlink(at)
+            if self.s["item"] and os.path.lexists(kept):
+                self.lay(kept, at)
+            else:
+                if self.s["item"]:
+                    say("  v1's login item is not in %s any more, and v2's is removed: open nexus by hand after a login" % self.work)
+                if os.path.lexists(at):
+                    os.unlink(at)
         except OSError as e:
-            say("  the login item is v2's still, and v1's is %s: %s" % (kept if self.s["item"] else "none", e))
-            return
-        self.s.pop("item")
-        self.save()
+            raise Stop("the login item %s is v2's still (%s). v1's is kept, and v1 is not started before it is back: mend that, and type "
+                       "`back` again, which then brings v1 up" % (at, e))
+        had = self.s.pop("item")
+        try:
+            self.save()
+        except OSError:
+            self.s["item"] = had
+            raise
 
     def agents(self):
         """The launch agents of this login that run v1's server on this directory."""
@@ -1396,6 +1449,11 @@ class Run:
             "v2 is as it was" if self.v2_up() else "no nexus runs: mend it, and type `back` again"))
         if not cut and not start_v1 and self.s.get("v1_ended") and "start-v1" not in self.ways and not os.path.isfile(self.v1_program()):
             raise fault("v1's own program is not where it was (%s)" % self.v1_program())
+        if "item" in self.s:
+            try:
+                self.launchd_answers()
+            except Stop as e:
+                raise fault(str(e))
         kept = self.app_there()
         if not kept:
             return
@@ -1519,8 +1577,15 @@ class Run:
         self.s["v2_ran"] = True
         self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
         env = self.as_finder() if self.app and not given else None
-        r = self.command(shlex.join(item[0]) if item else cmd, env)
-        if item and r.returncode and not self.v2_processes():
+        try:
+            r = self.command(shlex.join(item[0]) if item else cmd, env)
+        except NotLooked as e:
+            raise Stop("%s. v2 may come yet: type the same again" % e)
+        there, said = self.job() if item and r.returncode else (True, "")
+        if there is None:
+            raise Stop("launchd did not take nexus's login item (exit %d), and does not say whether it has it (%s): v2 is not opened beside "
+                       "what it may open. Type the same again" % (r.returncode, said))
+        if not there:
             say("  launchd did not take the login item (exit %d): v2 is opened without it, and nothing opens it again after a crash" % r.returncode)
             item, r = None, self.command(cmd, env)
         if item:
@@ -1723,6 +1788,7 @@ class Run:
                 "how the window is asked to quit. Unanswered, this stops after two minutes with v1's server still up, and can be run again.")
             say("look, with v1 still up:")
             self.before(looking=True)
+            self.launchd_answers()
             self.end_v1()
         self.s["made"] = True
         self.save()
@@ -1854,8 +1920,9 @@ class Run:
         if not stop_v2 and not self.rehearsal:  # none was opened there, and the wall lets no `ps` look for one
             self.end_v2()
         if not self.rehearsal and "item" in self.s:
-            # Before --stop-v2: launchd would open again what that kills. One that crashed as it ended may be opened already.
-            self.drop_item()
+            # Before --stop-v2: launchd would open again what that kills, and has a v2 that hangs until it is killed. One that crashed
+            # as it ended may be opened already.
+            self.drop_item(sure=not stop_v2)
             stop_v2 or until(self.patience(75), self.v2_gone)
         if self.s.get("v2_ran") and (stop_v2 or self.v2_processes()):
             if stop_v2:
@@ -1866,6 +1933,9 @@ class Run:
             elif locked(os.path.join(self.to, "store")):
                 pids = " ".join(self.v2_processes())
                 raise Stop("v2's server runs without its app (pids %s), and nothing else was changed: `back --stop-v2 'kill %s'`" % (pids, pids))
+        if stop_v2 and not self.rehearsal and "item" in self.s:
+            self.drop_item()
+            until(self.patience(75), self.v2_gone)
         if locked(os.path.join(self.to, "store")):
             raise Stop("v2 is still running on %s (pids %s)" % (self.to, "not known" if self.rehearsal else " ".join(self.v2_processes()) or "not known"))
         if not self.rehearsal and os.path.lexists(self.to):
