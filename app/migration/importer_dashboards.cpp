@@ -151,8 +151,9 @@ public:
                 if (!value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string_view::npos) {
                     asked_every_ = std::string(value);
                     if (value.find_first_not_of('0') != std::string_view::npos) {
-                        notices_.push_back("`asked-every` is carried in config, but v2 has nothing yet that asks the AIs the "
-                                           "three questions");
+                        const std::size_t first = value.find_first_not_of('0');
+                        notices_.push_back("`asked-every` is carried in config: v2 asks the AIs the three questions every " +
+                                           (value.substr(first) == "1" ? std::string("day") : std::string(value.substr(first)) + " days"));
                     }
                 } else {
                     notices_.push_back(where + "`asked-every` is not a whole number of days, so the line is not carried");

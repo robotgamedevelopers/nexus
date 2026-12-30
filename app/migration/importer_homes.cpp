@@ -644,6 +644,9 @@ Status plan_vendor_homes(V1Source& v1, const V1StoreState& store, const V1Regist
         if (in != nullptr && here(*in, configured)) {
             std::error_code ec;
             const auto real = std::filesystem::canonical(in->dir, ec);  // as the engine names it (ready_home)
+            if (ec && ec != std::errc::no_such_file_or_directory && ec != std::errc::not_a_directory) {
+                return Status::IoError("import: the directory of " + s.info.ai_name + ", " + in->dir + ": " + ec.message());
+            }
             hs.dir = ec ? in->dir : real.string();
         }
         if (s.driver.session.empty()) continue;

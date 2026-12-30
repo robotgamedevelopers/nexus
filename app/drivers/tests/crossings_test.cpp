@@ -600,7 +600,7 @@ void a_pending_bus_steer_keeps_its_display(bool cut_at_acceptance) {
 void a_refused_bus_display_checkpoint_has_one_owner_after_a_cut() {
     Rig r(Harness::Claude);
     submit_prompt_behind_claudes_own_turn(r);
-    constexpr BusGive give{17, 42};
+    const BusGive give{17, 42};
     constexpr auto wire = "WAITING-PEER-DISPLAY-REFUSED";
     unsigned commits = 0;
     const auto watcher = r.store->watch({}, [&](const st::WatchBatch&) {
@@ -634,7 +634,7 @@ void a_cut_keeps_the_claim_for_an_ambiguous_deferred_peer_steer() {
     Rig r(Harness::Claude);
     submit_prompt_behind_claudes_own_turn(r);
     constexpr auto mail = "AMBIGUOUS-DEFERRED-PEER-STEER";
-    constexpr BusGive give{17, 42};
+    const BusGive give{17, 42};
     CHECK(r.mgr->steer_bus_turn("s", mail, give).is_ok());
     CHECK(r.snap().pending_steers.size() == 1 && r.count(mail) == 0);
     CHECK(r.snap().unwritten_turn_gives == std::vector<std::uint64_t>{give.attempt});
@@ -1040,7 +1040,7 @@ void a_buffered_claude_result_does_not_end_a_deferred_peer_opener() {
     Rig r(Harness::Claude);
     claude_with_a_held_own_turn(r);
     constexpr auto mail = "PEER-OPENER-RELEASED-MID-READ";
-    constexpr BusGive give{17, 42};
+    const BusGive give{17, 42};
     constexpr std::uint64_t now = 4000 * 1000ULL;
     bool woke = false;
     CHECK(r.mgr->check_session_credit_reset("s", now, woke).is_ok() && !woke);
@@ -1070,7 +1070,7 @@ void a_rejected_deferred_peer_frame_keeps_its_attempt() {
     Rig r(Harness::Claude);
     claude_with_a_held_own_turn(r);
     constexpr const char* mail = "PEER-MAIL-BEHIND-CLAUDES-OWN-TURN";
-    constexpr BusGive give{17, 42};
+    const BusGive give{17, 42};
     constexpr std::uint64_t now = 4000 * 1000ULL;
     // Advance the manager's clock to the end of the throttle without polling
     // Claude's own turn, which would adopt its wake before the mail arrives.
@@ -1125,7 +1125,7 @@ void a_closed_session_keeps_no_deferred_prompt() {
         CHECK(r.mgr->create_or_update_session(other).is_ok());
         CHECK(r.mgr->blank_slate("t").is_ok());
         claude_with_a_held_own_turn(r);
-        constexpr BusGive give{17, 42};
+        const BusGive give{17, 42};
         constexpr std::uint64_t now = 4000 * 1000ULL;
         std::uint64_t turn = 0;
         if (person) {

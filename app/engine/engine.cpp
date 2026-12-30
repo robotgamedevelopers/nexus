@@ -5261,7 +5261,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
     input.transcript_entries.reserve(snap.transcript.size());
     using Kind = drivers::SessionSnapshot::TranscriptItem::Kind;
     // A sealed driver chunk has no continuation bit. Reconstruct it from
-    // the prior command notice, just as the streaming cursor does.
+    // the prior command notice, just as the streaming cursor does. One that v1 stored says it.
     std::uint64_t notice_turn = 0;
     for (const auto& item : snap.transcript) {
         sync::SyncedTranscriptEntry entry;
@@ -5277,7 +5277,7 @@ static sync::SessionProjectionInput driver_projection(const drivers::SessionSnap
         case Kind::UserPrompt: entry.kind = sync::SyncedTranscriptKind::Person; break;
         case Kind::AiText:
             entry.kind = sync::SyncedTranscriptKind::Ai;
-            entry.continues = item.continues || (notice_turn != 0 && item.turn == notice_turn);
+            entry.continues = item.continues || (!item.block_known && notice_turn != 0 && item.turn == notice_turn);
             notice_turn = 0;
             break;
         case Kind::Notice:

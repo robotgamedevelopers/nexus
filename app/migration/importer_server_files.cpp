@@ -20,6 +20,8 @@
 
 #include "v1_parsers.h"
 
+#include <cerrno>
+#include <cstring>
 #include <algorithm>
 #include <functional>
 #include <set>
@@ -63,7 +65,9 @@ public:
             // Of the profiles v1 asks the same of the directory above, and of nothing else (tools/config/fleet_job.go profile).
             if (root == of_.above_too) {
                 const std::string above = root.substr(0, root.rfind('/'));
-                if (!v1_others_can_write(v1, above).empty()) {
+                std::string others;
+                if (const Status st = v1_others_can_write(v1, above, others); !st.ok()) return st;
+                if (!others.empty()) {
                     leave(root, "another login could write in " + above + ", so v1 does not read it");
                     continue;
                 }
@@ -129,6 +133,7 @@ private:
 #else
         struct stat st {};
         if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno != ENOENT && errno != ENOTDIR) return Status::IoError("import: lstat " + rel + ": " + std::strerror(errno));
             // Not there. The source records it, so that one made meanwhile is a change.
             std::string none;
             bool exists = false;
@@ -137,7 +142,9 @@ private:
         const bool dir = S_ISDIR(st.st_mode);
         std::string why;
         if (!dir && !S_ISREG(st.st_mode)) why = "it is not a plain file";
-        else if (of_.only_mine) why = v1_others_can_write(v1, rel);
+        else if (of_.only_mine) {
+            if (const Status others = v1_others_can_write(v1, rel, why); !others.ok()) return others;
+        }
         if (!why.empty()) {
             leave(rel, why);
             return Status::Ok();
@@ -221,7 +228,7 @@ std::unique_ptr<ImportKind> make_fleet_config_kind() {
     f.only_mine = true;
     f.together = {"fleet-config/state.json", "fleet-config/history.jsonl"};
     f.what = "the fleet's configuration is";
-    f.unread = "the fleet's configuration is carried to fleet-config/, but v2's nexus_config and nexus_fleet do not read it yet";
+    f.unread = "the fleet's configuration is carried to fleet-config/, but nexus_config, which reads it, does not work in v2 yet";
     return std::make_unique<FilesKind>(std::move(f));
 }
 

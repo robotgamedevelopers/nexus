@@ -12,14 +12,19 @@
 //   (the clock is an argument), the person's queued prompt is not in the driver's queue, and nothing is given to a
 //   driver from v1's held mail (the gate releases them once v1 is confirmed stopped: engine_import_release_test.cpp)
 // - a second open keeps the same server id
+// - a window is given each entry of a conversation as what it is: another AI's message as a message, which hide mode hides, and a
+//   tool's line as one; a message v1 held is there once, and not before the AI is given it
 #include "app/engine/import_hold.h"
 #include "app/engine/engine.h"
 #include "app/broker/board_bus_host.h"
 #include "app/bus/traits.h"
 #include "app/drivers/sessions.h"
 #include "app/migration/importer.h"
+#include "app/migration/importer_gate.h"
 #include "app/migration/importer_v1_state.h"
 #include "app/migration/tests/importer_v1_fixture.h"
+#include "app/sync/sync.h"
+#include "app/sync/transcript_log.h"
 
 #include <fstream>
 #include <cstdio>
@@ -43,6 +48,76 @@ void check(bool cond, const std::string& what) {
         std::fprintf(stderr, "CHECK failed: %s\n", what.c_str());
         ++failures;
     }
+}
+
+// What the engine gives a window of the import, released, for each kind of entry v1 writes.
+void given_to_a_window(const std::string& base) {
+    namespace sync = nexus::app::sync;
+    using Kind = sync::SyncedTranscriptKind;
+    const std::string v1 = base + "/all-v1", to = base + "/all-v2";
+    mig::V1StoreState st1 = mig::testing::fixture_store_whole();
+    mig::testing::add_every_entry(st1, 4);
+    mig::testing::make_v1_whole(v1, st1);
+    mig::ImportOptions o;
+    o.from = v1;
+    o.home_dir = v1 + "-home";
+    fs::create_directories(o.home_dir);
+    o.to = to;
+    mig::ImportReport rep;
+    auto done = mig::run_import(o, rep);
+    check(done.ok(), "the import of every kind succeeds: " + done.message);
+    mig::GateOptions g;
+    g.from = v1;
+    g.to = to;
+    mig::GateReport released;
+    done = mig::release_v1_gate(g, released);
+    check(done.ok(), "and its release: " + done.message);
+    nexus::app::bus::ManualClock clock(mig::testing::kT0 + 20'000'000);
+    nexus::app::engine::EngineConfig cfg;
+    cfg.state_dir = to;  // held, as at the switch: no AI starts
+    cfg.allow_window_prompt = [](const std::string&, const std::string&) { return true; };
+    cfg.clock_override = &clock;
+    nexus::app::engine::UnifiedServerEngine eng(cfg);
+    const auto opened = eng.open(false);
+    check(opened.ok(), "the engine opens it: " + opened.what);
+    if (!opened.ok()) return;
+    (void)eng.tick_bus();
+    std::uint64_t open_turn = 0;
+    std::vector<sync::SyncedTranscriptEntry> got;
+    check(sync::read_session_transcript(eng.store(), 4, open_turn, got), "a window is given the conversation");
+    const Kind want[] = {Kind::Person, Kind::Ai, Kind::Bus, Kind::Ai, Kind::Tool, Kind::CommandNotice, Kind::CommandNotice, Kind::CommandNotice,
+                         Kind::CommandNotice, Kind::CommandNotice, Kind::Person, Kind::Bus, Kind::Ai, Kind::Bus, Kind::Tool, Kind::Ai,
+                         Kind::CommandNotice, Kind::Person, Kind::Ai, Kind::Person, Kind::Bus, Kind::Person, Kind::Ai,
+                         Kind::CommandNotice, Kind::Ai};
+    check(got.size() == std::size(want), "all of it: " + std::to_string(got.size()));
+    std::size_t hidden = 0, folded = 0;
+    for (std::size_t i = 0; i < got.size() && i < std::size(want); ++i) {
+        const std::string which = "entry " + std::to_string(i) + " (" + got[i].text + ")";
+        check(got[i].kind == want[i], which + " is of its kind");
+        check(got[i].kind != Kind::Person || got[i].text.rfind("nexus/", 0) != 0, which + " is no word of the person's");
+        const bool shows = sync::fold_shows_peer_reply(got[i], i + 1 < got.size() ? &got[i + 1] : nullptr, open_turn);
+        hidden += !sync::transcript_visible_in(sync::TranscriptView::HideBus, got[i], shows);
+        folded += !sync::transcript_visible_in(sync::TranscriptView::FoldPeers, got[i], shows);
+    }
+    if (got.size() == std::size(want)) {
+        check(got[3].continues && got[22].continues && !got[1].continues && !got[12].continues && !got[15].continues && !got[18].continues,
+              "only the words a message or the person cut go on");
+        check(!got[24].continues && got[24].turn_id == got[22].turn_id, "what v1 stored as a block of its own after a notice is one");
+        check(got[17].turn_id == got[22].turn_id && got[19].turn_id == got[22].turn_id, "and are of the turn they were cut in");
+        check(got[5].answer && got[6].detail_start == 17 && got[7].account_email_end == 17 && got[8].compaction && got[9].detail_start == 0,
+              "the notices have their marks");
+        check(got[13].peer && got[14].peer && got[15].peer && !got[2].peer, "peer talk is that");
+    }
+    check(hidden == 4, "hide mode hides the four messages: " + std::to_string(hidden));
+    check(folded == 5, "and peer talk folded, the tool's line in it too: " + std::to_string(folded));
+    // What v1 held for alder: its entry stands where v1 shows it, and it still waits to be given.
+    check(sync::read_session_transcript(eng.store(), 1, open_turn, got), "alder's conversation is given too");
+    std::size_t held = 0;
+    for (const auto& e : got) held += e.text == mig::testing::fixture_held_entry().text;
+    std::size_t waits = 0;
+    for (const auto& m : eng.bus().snapshot().messages) waits += m.id == mig::testing::kHeldMessageId;
+    check(held == 1 && waits == 1, "the message v1 held is shown once, and waits in the bus");
+    eng.close();
 }
 
 }  // namespace
@@ -160,6 +235,8 @@ int main() {
         if (st.ok()) check(eng.server_guid() == first_id, "and keeps the server id it minted");
         eng.close();
     }
+
+    given_to_a_window(base);
 
     std::error_code ec;
     fs::remove_all(base, ec);

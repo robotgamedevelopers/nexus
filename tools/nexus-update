@@ -383,10 +383,11 @@ def apart(out):
 
 def main():
     home = Path.home()
+    beside = Path("/Applications/nexus.app")    # where tools/nexus-switch puts it: the one in the home is v1's then
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["go", "back"])
     p.add_argument("app", nargs="?", type=Path, help="go: the new app")
-    p.add_argument("--installed", type=Path, default=home / "Applications/nexus.app")
+    p.add_argument("--installed", type=Path, default=beside if beside.exists() else home / "Applications/nexus.app")
     p.add_argument("--state", type=Path, default=home / ".nexus-v2")
     p.add_argument("--dir", type=Path, default=home / ".nexus/updates", help="where the log and the app from before are")
     p.add_argument("--after", type=float, default=5, help="seconds from the answer to the end of nexus (5)")

@@ -130,7 +130,11 @@ void none() {
               std::count_if(rep.notices.begin(), rep.notices.end(), [](const auto& n) { return n.first == "dashboards"; }) == 2 &&
               std::any_of(rep.notices.begin(), rep.notices.end(),
                           [](const auto& n) { return n.second.find("config line 3: `machine` is set again") == 0; }),
-          "no dashboard line: the machine's first name and how often the questions are asked, which nothing asks yet");
+          "no dashboard line: the machine's first name and how often the questions are asked");
+    check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.first == "dashboards" &&
+                     n.second == "`asked-every` is carried in config: v2 asks the AIs the three questions every 7 days";
+          }), "and that v2 asks them so");
     fixture_put(v1 + "/config", "asked-every weekly\n");
     check(import(v1, t.path + "/v2c", rep).ok() && !fs::exists(t.path + "/v2c/config"), "an asked-every v1 refuses is left");
     check(std::any_of(rep.notices.begin(), rep.notices.end(), [](const auto& n) {

@@ -7,9 +7,11 @@
 // and draft) and kept-drafts.txt (the drafts of AIs without a tab), both by the server the window is linked to and the AI.
 //
 // What maps to what:
-//   l6-composers.bin         a draft for each AI's continuing session, which is the one its tab shows: the held message, the
-//     (composer_checkpoint.h  draft, then the kept draft, those there are, a blank line between (v1's own join, kKeptJoin);
-//      ComposerCheckpoint)    the caret at the end. Nothing is ever sent by it.
+//   l6-composers.bin         for each AI's continuing session, which is the one its tab shows, the held message as held and the
+//     (composer_checkpoint.h  draft as draft, the caret at its end. The kept draft is joined to the draft as v1 does it (src/
+//      ComposerCheckpoint)    tab_order.cpp ComposerKeeper): the saved one first, a blank line between, but for one that is in the
+//                             kept one already. Nothing is ever sent by it. What was typed in a window linked to another machine's
+//                             server is of that server's AIs, whatever their names: it stays in v1's files, and a notice says so.
 //   l6-roster-selection.bin  the selected AI and its continuing session. Any other tab selected (the sprint tab, a
 //     (roster_selection.h)    terminal): no file, and v2 opens where it does by itself.
 //   tab-order.txt            the AIs in their order, in v1's own form (app/engine/tab_order.h).
@@ -42,6 +44,10 @@
 #include <set>
 #include <sstream>
 
+#if !defined(_WIN32)
+#include <unistd.h>
+#endif
+
 namespace nexus::app::migration {
 
 namespace {
@@ -50,10 +56,36 @@ constexpr std::string_view kKind = "window";
 constexpr std::string_view kPrimaryTab = "primary";  // src/tab_order.cpp keyOf
 // composer_checkpoint.h: "NCP1", and the most its reader takes.
 constexpr std::uint32_t kComposerFormat = 0x3150434Eu;
+constexpr std::uint32_t kComposerFormatWithHeld = 0x3350434Eu;  // "NCP3": each draft's held text too
 constexpr std::size_t kComposerMaxBytes = 64u * 1024u * 1024u;
 
 std::string plural(std::size_t n, const std::string& one, const std::string& many) {
     return std::to_string(n) + " " + (n == 1 ? one : many);
+}
+
+// v1 reads the header and the one line after it, and nothing further (src/tab_order.cpp parseSelectedTab, parseTextScale).
+std::string two_lines(const std::string& text) {
+    const auto first = text.find('\n');
+    return first == std::string::npos ? text : text.substr(0, text.find('\n', first + 1));
+}
+
+// Whether a server a window's config names is the one of this machine, whose directory is imported.
+bool of_this_machine(std::string name) {
+    const auto lower = [](std::string& s) {
+        for (char& c : s) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    };
+    lower(name);
+    if (name == "localhost" || name == "127.0.0.1" || name == "::1") return true;
+#if defined(_WIN32)
+    return false;
+#else
+    char buffer[256] = {};
+    if (::gethostname(buffer, sizeof(buffer) - 1) != 0) return false;
+    std::string mine = buffer;
+    lower(mine);
+    const std::string brief = mine.substr(0, mine.find('.'));
+    return !brief.empty() && (name == mine || name == brief || name == brief + ".local");
+#endif
 }
 
 class WindowKind final : public ImportKind {
@@ -70,6 +102,7 @@ public:
         quiet_.clear();
         quiet_by_default_ = false;
         sessions_ = {};
+        goals_.clear();
         V1Source* client = v1.client();
         if (client == nullptr) {
             notices_.push_back("v1's window directory was not given (--client), so unsent text, the order of the tabs, the "
@@ -86,6 +119,11 @@ public:
             notices_.push_back("v1's primary conversation, the installing AI's own, is no AI of the roster and has no tab in v2's "
                                "window: its place among the tabs, its selection and its unsent text, where it had them, are "
                                "not carried, and are still in v1's files");
+        }
+        for (auto& [id, goal] : v1.goals_unset()) {
+            const auto typed = goal.tab_of.empty() ? parts_.end() : parts_.find(goal.tab_of);
+            goal.in_prompt = typed == parts_.end() || (typed->second.held.empty() && typed->second.draft.empty());
+            if (goal.in_prompt) goals_[id] = goal.goal;
         }
         return name_dropped(*client);
     }
@@ -231,7 +269,7 @@ private:
                 return st;
             }
             if (const Status st = take(client, "selected-tab.txt", has_selected,
-                                       [&](const std::string& t) { return parse_v1_selected_tab(t, selected); });
+                                       [&](const std::string& t) { return parse_v1_selected_tab(two_lines(t), selected); });
                 !st.ok()) {
                 return st;
             }
@@ -263,7 +301,7 @@ private:
         std::string steps;
         bool good = false;
         const auto parse = [&](const std::string& t) {
-            if (const Status st = parse_v1_text_scale(t, steps); !st.ok()) return st;
+            if (const Status st = parse_v1_text_scale(two_lines(t), steps); !st.ok()) return st;
             const std::string digits = steps.substr(steps[0] == '-' ? 1 : 0);
             return !digits.empty() && digits.size() <= 6 && digits.find_first_not_of("0123456789") == std::string::npos
                        ? Status::Ok()
@@ -272,8 +310,6 @@ private:
         if (const Status st = take(client, "text-scale.txt", good, parse); !st.ok()) return st;
         if (!good) return Status::Ok();
         scale_ = steps;
-        notices_.push_back("the text size is carried as text-scale.txt (" + steps + " steps of 0.1 from 1), which v2's window "
-                           "does not read before #2424");
         return Status::Ok();
     }
 
@@ -289,8 +325,11 @@ private:
             !st.ok()) {
             return st;
         }
+        if (notices_.size() != said) config = V1ClientConfig{};  // it does not read, as far as it came
         // Whether v1's window had its server from elsewhere: a config that names one, or that does not read, says not so.
         const bool unnamed = !config.server_set && notices_.size() == said;
+        const std::string linked = config.server_host;
+        const bool here = !config.server_set || of_this_machine(linked);
         if (const Status st = take(client, "composers.txt", good,
                                    [&](const std::string& t) { return parse_v1_composers(t, composers); });
             !st.ok()) {
@@ -328,7 +367,7 @@ private:
         for (const auto& c : composers) servers.insert(c.server);
         for (const auto& k : kept) servers.insert(k.server);
         for (const auto& [key, quiet] : rows) servers.insert(key.substr(0, key.find(' ')));
-        std::string server = config.server_host;
+        std::string server = here ? linked : "localhost";
         if (unnamed && servers.count(server) == 0 && servers.size() == 1) {
             server = *servers.begin();
             notices_.push_back("v1's window config names no server: its unsent texts and its /quiet choices are taken for this "
@@ -336,25 +375,36 @@ private:
         }
 
         std::size_t elsewhere = 0, unreadable = 0;
-        const auto part = [&](const std::string& at, const std::string& ai, const std::string& text) {
-            if (text.empty()) return;
+        std::size_t there = 0;  // of the server the window is linked to, on another machine
+        const auto ours = [&](const std::string& at, const std::string& text) {
+            if (text.empty()) return false;
             if (at != server) {
                 ++elsewhere;
-            } else if (!is_valid_utf8(text)) {
-                ++unreadable;
-            } else if (auto& all = parts_[ai]; std::find(all.begin(), all.end(), text) == all.end()) {
-                all.push_back(text);
+                there += !here && at == linked;
+                return false;
             }
+            if (is_valid_utf8(text)) return true;
+            ++unreadable;
+            return false;
         };
         for (const auto& c : composers) {
-            part(c.server, c.ai, c.held);
-            part(c.server, c.ai, c.draft);
+            if (ours(c.server, c.held)) parts_[c.ai].held = c.held;
+            if (ours(c.server, c.draft)) parts_[c.ai].draft = c.draft;
         }
-        for (const auto& k : kept) part(k.server, k.ai, k.draft);
+        for (const auto& k : kept) {
+            if (!ours(k.server, k.draft)) continue;
+            std::string& draft = parts_[k.ai].draft;
+            if (draft.empty() || k.draft.find(draft) != std::string::npos) draft = k.draft;
+            else draft += "\n\n" + k.draft;
+        }
         if (parts_.erase("@primary") != 0) primary_ = true;  // src/model.h kPrimaryChat
         if (elsewhere != 0) {
             notices_.push_back(plural(elsewhere, "unsent text", "unsent texts") + " typed in a window linked to another server " +
                                "than " + server + " not carried");
+        }
+        if (there != 0) {
+            notices_.push_back("v1's window is linked to " + linked + ", which is not this machine: " + plural(there, "unsent text", "unsent texts") +
+                               " to its AIs stay in v1's composers.txt and kept-drafts.txt, and in no conversation here");
         }
         if (unreadable != 0) notices_.push_back(plural(unreadable, "unsent text", "unsent texts") + " not UTF-8, not carried");
 
@@ -408,7 +458,7 @@ private:
     }
 
     void write_drafts(const std::map<std::string, std::uint64_t>& session_of) {
-        std::map<std::uint64_t, std::string> drafts;
+        std::map<std::uint64_t, Unsent> drafts;
         std::string homeless;
         for (const auto& [ai, texts] : parts_) {
             const auto session = session_of.find(ai);
@@ -416,26 +466,32 @@ private:
                 homeless += (homeless.empty() ? "" : ", ") + ai;
                 continue;
             }
-            std::string& all = drafts[session->second];
-            for (const std::string& t : texts) all += (all.empty() ? "" : "\n\n") + t;
+            drafts[session->second] = texts;
         }
         if (!homeless.empty()) {
             late_.push_back("unsent text to an AI with no open conversation is not carried (" + homeless +
                                "): it is still in v1's composers.txt and kept-drafts.txt");
         }
+        for (const auto& [id, goal] : goals_) drafts[id].draft = "/goal " + goal;  // where nothing was typed; only the person's Enter sets it
         if (drafts.empty()) return;
 
+        const bool held = std::any_of(drafts.begin(), drafts.end(), [](const auto& d) { return !d.second.held.empty(); });
         store::Writer w;
-        w.u32(kComposerFormat);
+        w.u32(held ? kComposerFormatWithHeld : kComposerFormat);
         w.u32(static_cast<std::uint32_t>(drafts.size()));
-        for (const auto& [id, text] : drafts) {
+        for (const auto& [id, unsent] : drafts) {
             w.u64(id);
-            w.str(text);
-            w.u64(text.size());  // the caret
-            w.u64(text.size());  // the selection's other end
+            w.str(unsent.draft);
+            if (held) {
+                w.str(unsent.held);
+                w.u32(0);  // of what is held, messages that came back
+            }
+            w.u64(unsent.draft.size());  // the caret
+            w.u64(unsent.draft.size());  // the selection's other end
             w.u32(0);            // quotes
             w.u32(0);            // images
         }
+        if (held) w.bytes({});  // commands on their way: none
         w.u32(store::crc32c(store::ByteSpan(w.out())));
         if (w.out().size() > kComposerMaxBytes) {
             late_.push_back("the unsent texts are over the 64 MiB v2's window reads: not carried");
@@ -472,7 +528,12 @@ private:
     std::size_t count_ = 0;
     std::vector<std::string> order_;                           // the AIs, as their tabs stand
     std::string selected_, scale_;                             // the selected AI; the steps
-    std::map<std::string, std::vector<std::string>> parts_;    // each AI's unsent texts, the first typed first
+    // What was typed to an AI and not sent.
+    struct Unsent {
+        std::string held, draft;
+    };
+    std::map<std::string, Unsent> parts_;
+    std::map<std::uint64_t, std::string> goals_;  // V1Source::goals_unset
     std::map<std::uint64_t, bool> quiet_;
     bool quiet_by_default_ = false;
     std::map<std::uint64_t, std::pair<std::string, std::string>> sessions_;  // v1's: the AI and the account

@@ -1134,23 +1134,43 @@ if(NEXUS_UNIFIED_ENGINE)
                          "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/run/app_engine_import_accept_test"
                          -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_test.cmake")
         set_tests_properties(app_engine_import_accept_test PROPERTIES LABELS "functional" TIMEOUT 60)
-        # The switch from v1 and the way back, tools/nexus-switch, over a made-up v1 with this build's import and server: with a
-        # process left over, a v2 that hangs or comes late, and a full disk.
+        # The counter's own reading of v1's log against its snapshot.
+        find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
+        add_test(NAME app_engine_import_accept_log_test
+                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_log_test.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(app_engine_import_accept_log_test PROPERTIES LABELS "functional;switch" TIMEOUT 60)
+        # What v1's window may have that is older, odd or damaged: import and counter agree on each.
+        add_test(NAME app_engine_import_accept_window_test
+                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_window_test.py"
+                         $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(app_engine_import_accept_window_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
+        # Two values of v1 that change places are seen, whichever they are.
+        add_test(NAME app_engine_import_accept_exchange_test
+                 COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept_exchange_test.py"
+                         $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" "${CMAKE_CURRENT_BINARY_DIR}")
+        set_tests_properties(app_engine_import_accept_exchange_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
+        # Each look of the import, the release and the counters fails once.
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            add_library(app_engine_look_fault MODULE tests/look_fault.cpp)
+            target_link_libraries(app_engine_look_fault PRIVATE ${CMAKE_DL_LIBS})
+            add_test(NAME app_engine_import_looks_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_looks_test.py"
+                             $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept>
+                             "${CMAKE_CURRENT_SOURCE_DIR}/tests/engine_import_accept.py" $<TARGET_FILE:app_engine_look_fault>
+                             "${CMAKE_CURRENT_BINARY_DIR}")
+            set_tests_properties(app_engine_import_looks_test PROPERTIES LABELS "functional;switch;nightly" TIMEOUT 1800)
+        endif()
+        # The switch from v1, tools/nexus-switch, over a made-up v1 with this build's import and server.
         if(NOT WIN32)
             find_program(NEXUS_DESKTOP_FIXTURE_PYTHON NAMES python3 REQUIRED)
-            foreach(case there_and_back left_over hangs lingers no_app lifted late full opened one_at_a_time old_copy again known broken stuck
-                    drive_away stop_fails rehearsal updated restore_cut rename_refused)
-                add_test(NAME app_engine_nexus_switch_${case}_test
-                         COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
-                                 $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.."
-                                 /tmp ${case})
-                # The label switch is the whole set, for the day before: ctest -L '^switch$'. The slowest of it are the nightly's.
-                set(switch_labels functional switch)
-                if(case MATCHES "^(late|full|stuck|restore_cut)$")
-                    list(APPEND switch_labels nightly)
-                endif()
-                set_tests_properties(app_engine_nexus_switch_${case}_test PROPERTIES LABELS "${switch_labels}" TIMEOUT 300)
-            endforeach()
+            add_test(NAME app_engine_nexus_switch_test
+                     COMMAND "${NEXUS_DESKTOP_FIXTURE_PYTHON}" -I "${CMAKE_CURRENT_SOURCE_DIR}/../tests/build/nexus_switch_test.py"
+                             $<TARGET_FILE:nexus-engine> $<TARGET_FILE:app_engine_import_accept> "${CMAKE_CURRENT_SOURCE_DIR}/.." /tmp)
+            # The label switch is the whole set, for the day before: ctest -L '^switch$'.
+            set_tests_properties(app_engine_nexus_switch_test PROPERTIES LABELS "functional;switch" TIMEOUT 300)
             # v1's deploy does nothing in v2's tree. Were it to go on, it would end at a checkout that is not there.
             add_test(NAME app_v1_deploy_refused
                      COMMAND ${CMAKE_COMMAND} -E env HOME=/nonexistent NEXUS_DEPLOY_WORK=/nonexistent NEXUS_DEPLOY_SRC=/nonexistent

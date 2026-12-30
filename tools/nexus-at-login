@@ -20,9 +20,10 @@ LABEL = "com.robotgamedevelopers.nexus-v2"   # app/engine/login_item.h kLoginIte
 
 def main():
     home = Path.home()
+    beside = Path("/Applications/nexus.app")    # where tools/nexus-switch puts it: the one in the home is v1's then
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("verb", choices=["on", "off"])
-    p.add_argument("--installed", type=Path, default=home / "Applications/nexus.app")
+    p.add_argument("--installed", type=Path, default=beside if beside.exists() else home / "Applications/nexus.app")
     p.add_argument("--launchctl", default="/bin/launchctl", help=argparse.SUPPRESS)
     a = p.parse_args()
     item, v1s = (home / f"Library/LaunchAgents/{name}.plist" for name in (LABEL, "com.robotgamedevelopers.nexus-client"))

@@ -38,6 +38,7 @@ struct BusGive {
     bool stage_replay = false;
     // A person's stop cancels self-wakes but keeps other mail. Never park both as one opaque prompt.
     bool must_write_now = false;
+    std::vector<std::string> ids{};  // of what the person is shown of it, one each (SessionSnapshot::TranscriptItem::source)
 };
 
 enum class BusGivenAs { Sending, Queued };

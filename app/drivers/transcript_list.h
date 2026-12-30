@@ -79,6 +79,10 @@ public:
         changed(i);
         items_[i].text = std::move(text);
     }
+    void set_source(std::size_t i, std::string source) {
+        changed(i);
+        items_[i].source = std::move(source);
+    }
     void resize(std::size_t n) {
         changed(n);
         untimed_ = std::min(untimed_, n);

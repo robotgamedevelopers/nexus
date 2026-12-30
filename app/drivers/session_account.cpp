@@ -385,6 +385,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
         mail.text = std::move(left.text);
         mail.is_peer = true;
         mail.bus_shown = std::move(left.bus_shown);
+        mail.bus_ids = std::move(left.bus_ids);
         mail.give = left.give;
         mail.timer_only = left.timer_only;
         mail.replay_order = left.replay_order;
@@ -404,6 +405,7 @@ Status DriverSessionManager::set_aside_session(const std::string& session_id, st
     for (auto& steer : snap.pending_steers) {
         SessionSnapshot::QueuedPrompt left{std::move(steer.text), !steer.person, false, false, std::move(steer.bus_shown)};
         left.give = steer.give;
+        left.bus_ids = std::move(steer.bus_ids);
         leave(std::move(left));
     }
     for (auto& prompt : snap.queue) leave(std::move(prompt));

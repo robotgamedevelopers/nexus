@@ -71,11 +71,6 @@ public:
             ssh_job_of(own.what, e);
             held_.push_back(std::move(e));
         }
-        if (!held_.empty()) {
-            notices_.push_back(std::to_string(held_.size()) + (held_.size() == 1 ? " declaration is" : " declarations are") +
-                               " in v2's ledger (jobs_owned), but v2's nexus_own does not read it yet: it lists and releases "
-                               "only what was declared since v2 started, and numbers that from 1");
-        }
         return Status::Ok();
     }
 

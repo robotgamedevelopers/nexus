@@ -1,5 +1,7 @@
 #include "fresh_summary.h"
 
+#include <algorithm>
+
 namespace nexus::app::drivers {
 
 namespace {
@@ -38,6 +40,16 @@ std::string tail_of(const std::string& text, std::size_t bytes) {
     return text.substr(from);
 }
 
+// Whether `prompt` gives the message `id`: one of its envelopes' first lines ends in it (app/bus/codec.cpp format_bus_prompt).
+bool gives(std::string_view prompt, const std::string& id) {
+    const std::string end = " (id " + id + ")";
+    for (auto at = prompt.find(end); at != std::string_view::npos; at = prompt.find(end, at + 1)) {
+        const auto after = at + end.size();
+        if (after == prompt.size() || prompt[after] == '\n') return true;
+    }
+    return false;
+}
+
 } // namespace
 
 std::string summary_heading(std::string_view ai_name, bool has_bus) {
@@ -50,9 +62,18 @@ std::string summary_heading(std::string_view ai_name, bool has_bus) {
 }
 
 std::string fresh_session_summary(std::string_view ai_name, const std::vector<Item>& transcript,
-                                  std::string_view prompt, bool prompt_is_peer, bool prompt_shown) {
+                                  std::string_view prompt, bool prompt_is_peer, bool prompt_shown,
+                                  std::string_view prompt_source) {
     auto it = transcript.rbegin();
+    const auto its_own = [&](const Item& i) {
+        return !i.source.empty() && (i.source == prompt_source || (i.kind == Item::Kind::Bus && gives(prompt, i.source)));
+    };
     if (prompt_shown) {
+        it = std::find_if(it, transcript.rend(), its_own);
+        while (it != transcript.rend() && its_own(*it)) ++it;  // several messages given together
+    }
+    if (prompt_shown && (it == transcript.rend() && std::none_of(transcript.begin(), transcript.end(), its_own))) {
+        it = transcript.rbegin();
         while (it != transcript.rend() && !(it->kind == Item::Kind::UserPrompt && it->text == prompt)) ++it;
         it = it == transcript.rend() ? transcript.rbegin() : it + 1;
     }

@@ -851,6 +851,34 @@ void no_roster() {
 
 }  // namespace
 
+// The directory's listing goes wrong once the store is written, and does not name it: the import is not sealed, and stays in progress.
+class StoreUnlisted final : public nexus::app::migration::testing::ShimFs {
+public:
+    StoreUnlisted(nexus::app::store::Fs& inner, std::string to) : ShimFs(inner), to_(std::move(to)) {}
+    nexus::app::store::Status list(const std::string& dir, std::vector<std::string>& names) override {
+        const auto st = inner().list(dir, names);
+        if (dir == to_) names.erase(std::remove(names.begin(), names.end(), std::string("store")), names.end());
+        return st;
+    }
+
+protected:
+    nexus::app::store::Status before(const char*, const std::string&, bool) override { return nexus::app::store::Status::ok(); }
+
+private:
+    std::string to_;
+};
+
+void store_not_listed() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", to = t.path + "/v2";
+    make_v1(v1);
+    std::optional<StoreUnlisted> shim;
+    ImportReport rep;
+    const Status st = import(v1, to, rep, keep(shim, to));
+    check(!st.ok() && st.message.find("not sealed") != std::string::npos, "an import whose store is not listed fails: " + st.message);
+    check(state_of(to) == ImportState::InProgress && !fs::exists(to + "/" + std::string(kImportReceiptName)), "and has no receipt");
+}
+
 int main() {
     roster_end_to_end();
     v1_unchanged(false);
@@ -871,6 +899,7 @@ int main() {
     marker_race();
     device_leaf_not_opened();
     vendor_logins_seeded_per_ai();
+    store_not_listed();
     if (failures != 0) {
         std::fprintf(stderr, "app_migration_importer_test: %d check(s) failed\n", failures);
         return 1;

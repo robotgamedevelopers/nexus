@@ -2289,6 +2289,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
     scratch.req.prompt.clear();
     scratch.req.bus_shown.clear();
     scratch.req.shown_before.clear();
+    scratch.req.shown_ids.clear();
     scratch.req.peer_talk = true;
     scratch.req.is_turn_open_steer = false;
     scratch.req.expected_attempt = 0;
@@ -2657,7 +2658,8 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             {
                 std::vector<const ScheduledWake*> late;
                 for (const auto& o : overdue) late.push_back(o.second);
-                scratch.req.bus_shown = shown_messages(st, batch, late, now_ms, scratch.req.shown_before);
+                scratch.req.bus_shown = shown_messages(st, batch, late, now_ms, scratch.req.shown_before,
+                                                       scratch.req.shown_ids);
             }
 
             // The friend notes held for this AI are not in the batch: they ride on the turn it opens, put there by the

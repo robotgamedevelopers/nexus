@@ -232,6 +232,27 @@ void copies() {
     run({{held + "1:" + id, 1}, {held + "4:" + id, 1}}, 1, true, 0, 2, "sent to two tabs, both held");
 }
 
+// Mail v1 holds for an AI that is not in ais.json: which AI, how many, and that it waits for it. No text of any.
+void held_for_one_away() {
+    TempDir t;
+    const std::string v1 = t.path + "/v1", id = kBirchMessageId;
+    V1StoreState st = fixture_store();
+    st.raw_applied.clear();
+    st.raw_applied["nexus:held:1:" + id] = 1;
+    make_v1_from(v1, st);
+    fixture_put(v1 + "/nexus-config/ais.json", "{\"version\":2,\"ais\":[{\"name\":\"birch\",\"accounts\":[\"acct-north\"],\"admin\":true}]}\n");
+    fixture_put(v1 + "/nexus-config/accounts.json",
+                "{\"version\":3,\"owner\":\"casey\",\"accounts\":[{\"name\":\"acct-north\",\"provider\":\"claude\"}]}\n");
+    ImportReport rep;
+    const Status got = import(v1, t.path + "/v2", rep);
+    check(got.ok(), "imports: " + got.message);
+    check(std::count_if(rep.notices.begin(), rep.notices.end(), [](const auto& n) {
+              return n.second == "1 message v1 holds for alder, which is not in ais.json: it comes over, and is given when alder is put back";
+          }) == 1, "the AI and the number are said");
+    V2 v2(t.path + "/v2");
+    check(v2.st && v2.st->list(kV1GatedMailKind).size() == 1, "and it is held");
+}
+
 void header() {
     // The bus entry's prompt alone carries the id; a session holding a person's text that looks like one does not.
     TempDir t;
@@ -485,6 +506,7 @@ int main() {
     board_bad_file();
     read_bounds();
     copies();
+    held_for_one_away();
     timers();
     timers_sent();
     notes_without_store();

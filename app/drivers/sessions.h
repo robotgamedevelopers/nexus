@@ -160,6 +160,7 @@ struct SessionSnapshot {
         // What the transcript shows of it when its turn opens (submit_prompt's bus_shown). Not given: the prompt
         // itself. Given and empty: nothing, for its entry is there already (a steer given back) or there is none.
         std::optional<std::vector<std::string>> bus_shown{};
+        std::vector<std::string> bus_ids{};  // whose each of bus_shown is (TranscriptItem::source)
         // The harness's own goal command (goal_command.cpp): sent as it is, alone, with nothing of nexus's before it.
         bool command = false;
         std::uint64_t give = 0;
@@ -172,6 +173,7 @@ struct SessionSnapshot {
         // harness's own, or nexus's word to go on, says so by itself.
         bool unfinished = false;
         bool goes_on = false;   // a wake that has the AI go on: the clear of a goal the person stopped goes before it
+        std::string source{};   // the TranscriptItem::source of its entry, for one shown already; a message's is in its text
 
         static QueuedPrompt go_on(std::string words) {
             QueuedPrompt p{std::move(words), false, true};
@@ -260,6 +262,7 @@ struct SessionSnapshot {
         std::optional<std::string> recovery_text{};
         std::size_t queued_person_parts = 0; // still owned by the original queue until write intent
         std::string queued_person_entry{};    // scrubbed, newly shown text to keep with write intent
+        std::vector<std::string> bus_ids{};   // whose each of bus_shown is (TranscriptItem::source)
     };
     std::deque<PendingSteer> pending_steers;
     std::vector<PendingSteer> peer_steers_sent;  // other AIs' messages written into this turn; in memory only
@@ -282,12 +285,16 @@ struct SessionSnapshot {
         // (v1.0.80 src/store/store.h Entry::at_ms), and kept by every later write of the record. No window is told it.
         std::uint64_t at_ms = 0;
         bool continues = false;     // AiText that goes on the block of the AiText before it, cut there by a message
+        bool block_known = false;   // of an AiText v1 stored: `continues` is the whole of it, whatever stands before it
         // Of a Notice, as v1's: it answers the person's own command or act; it says the context was compacted; where
         // its technical detail starts (0: none); where the account's email ends in a switch notice (0: none).
         bool answer = false;
         bool compaction = false;
         std::uint32_t detail_start = 0;
         std::uint32_t account_email_end = 0;
+        // Which message or prompt it shows, for words can repeat: of a Bus entry the id its message's envelope names, of a
+        // prompt v1 had shown and not yet sent a name of the import's. Empty: not known.
+        std::string source{};
         // A usage card a lookup may still write again (update_usage), by its number; 0: not one. In memory only, as the
         // lookup is.
         std::uint64_t usage_card = 0;
@@ -770,9 +777,10 @@ public:
                           std::optional<std::vector<std::string>> bus_shown = std::nullopt,
                           SteerFailure* failure = nullptr);
     // Takes out of `shown` the entries at `before` (of mail a cut turn was given before, in rising order) that the
-    // transcript has: each is shown once (v1 Hub::replayPrompt adds none). One that never got its entry stays.
+    // transcript has: each is shown once (v1 Hub::replayPrompt adds none). One that never got its entry stays. `ids` names
+    // each of `shown` and loses the same ones: one whose id an entry has is left out wherever it stands (mail v1 held).
     void leave_out_shown(const std::string& session_id, const std::vector<std::size_t>& before,
-                         std::vector<std::string>& shown) const;
+                         std::vector<std::string>& shown, std::vector<std::string>* ids = nullptr) const;
     // What the person sends next to this session is the outbox's `request`; empty ends it. person_gave: the session's stored
     // record holds that one, so it is never handed over again (bus_given.h).
     void person_gives(const std::string& session_id, const std::string& request);
@@ -1601,7 +1609,8 @@ private:
         bool ended_work = false, returned = false, summary = false, unfinished = false;
         std::string away;  // the return summary (set_return_summary), empty for none
     };
-    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with) const;
+    std::string turn_prompt(const Runtime& rt, std::string_view prompt, bool is_peer, bool shown, const TurnWords& with,
+                            std::string_view source = {}) const;
     HarnessLaunchOptions launch_options(const SessionConfig& config, const std::string& resume, bool admin) const;
     // Drops a harness session that cannot be resumed where the session works now (SessionSnapshot::vendor_session_dir).
     void drop_session_of_other_dir(Runtime& rt);

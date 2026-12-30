@@ -22,8 +22,8 @@
 //                         when v1 would have (one already due goes at the bus's next tick).
 //   held mail             every kV1GatedMailKind record becomes a bus.msg record, Queued: from then on it is mail like any
 //                         other in v2, given (and held, for an AI that is stopped, off duty or busy) by the bus, which
-//                         says so to its sender. v1 wrote its transcript entry when it arrived and v2 writes one when it is
-//                         given, so v1's goes. Mail for an archived session is Held, as v1 keeps it, with a notice.
+//                         says so to its sender. v1 wrote its transcript entry when it arrived, and it stays there: the
+//                         entry says which message it is, and v2 writes no second one when it is given. Mail for an archived session is Held, as v1 keeps it, with a notice.
 //   what v1's driver owed  each kV1PendingKind record into its driver session record, as v1's own start would have it
 //                         (src/server/drivers.cpp startSession, src/server/supervisor.cpp the constructor): v1's open
 //                         turn (when it had one) cut, and the AI owed its RETURNED notice, by the code v2's restart
@@ -103,6 +103,10 @@ inline constexpr std::string_view kV1ReplayNote =
     "\n\n(From nexus: this message is given to you again. A restart of nexus cut the turn it was first given in, so you "
     "may already have read it and acted on it. Check what you did before you act on it again, above all before anything "
     "that goes outside nexus.)";
+// The names the import gives the entries of the prompts v1 had shown and not yet sent (SessionSnapshot::TranscriptItem::source):
+// by the prompt's place among the waiting ones of the session's kV1PendingKind record, and of the one v1 was to go on with.
+inline std::string v1_waiting_source(std::size_t place) { return "v1-waiting-" + std::to_string(place); }
+inline constexpr std::string_view kV1ContinuedSource = "v1-continued";
 inline constexpr std::string_view kV1ContinueNote =
     "[nexus: Continue the unfinished request below from the point where the provider stopped. Use the recorded replies "
     "and tool activity as progress. Check the current workspace or external state before repeating any operation whose "

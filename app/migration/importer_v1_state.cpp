@@ -4,9 +4,12 @@
 #include "v1_json.h"
 #include "v1_parsers.h"
 
+#include <cerrno>
+#include <cstring>
 #include <algorithm>
 #include <cstdint>
 #include <random>
+#include <set>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -29,6 +32,29 @@ std::vector<std::uint8_t> bytes_of(const std::string& s) {
 
 Status refused(std::string_view kind, const std::string& what, const Status& st) {
     return Status::Refused("import: " + std::string(kind) + ": " + what + ": " + st.message, st.fix);
+}
+
+V1OfNoAi all_of(const V1StoreState& store, std::uint64_t id, const V1Session& s) {
+    V1OfNoAi all;
+    all.entries = s.transcript.size();
+    all.prompts = s.driver.waiting.size() + s.queue.size() + (s.driver.continuation_prompt.empty() ? 0 : 1);
+    std::set<std::string> waits;
+    for (const auto& [mail, prompt] : v1_cut_mail(store, id, s)) waits.insert(mail);
+    for (std::size_t i = v1_context_start(s.transcript); i < s.transcript.size(); ++i) {
+        const std::string mail = s.transcript[i].kind == 5u ? v1_native_id(s.transcript[i].bus_prompt) : std::string();
+        const std::string at = std::to_string(id) + ":" + mail, returned = "nexus:mail-returned:" + mail + ":" + std::to_string(id) + ":";
+        const auto back = store.raw_applied.lower_bound(returned);
+        if (!mail.empty() && v1_applied(store, "nexus:held:" + at) != 0 && v1_applied(store, "nexus:mail:" + at) == 0 &&
+            v1_applied(store, "nexus:merge-moved:" + at) % 2 == 0 && v1_applied(store, "nexus:merge-mail-back:" + at) == 0 &&
+            (back == store.raw_applied.end() || back->first.compare(0, returned.size(), returned) != 0)) {
+            waits.insert(mail);
+        }
+    }
+    all.messages = waits.size();
+    all.open_turn = s.driver.open_turn != 0;
+    all.goal = !s.info.goal.empty();
+    all.ended_work = !v1_ended_work(s.driver).empty();
+    return all;
 }
 
 }  // namespace
@@ -62,7 +88,7 @@ Status read_v1_session_store(V1Source& v1, std::string_view kind, V1StoreState& 
             ++it;
             continue;
         }
-        out.of_no_ai[it->first] = it->second.transcript.size();
+        out.of_no_ai[it->first] = all_of(out, it->first, it->second);
         it = out.sessions.erase(it);
     }
     v1.keep_session_store(std::make_shared<const V1StoreState>(out));
@@ -179,17 +205,20 @@ std::uint64_t v1_applied(const V1StoreState& store, const std::string& key) {
     return it == store.raw_applied.end() ? 0 : it->second;
 }
 
-std::string v1_others_can_write(const V1Source& v1, const std::string& rel) {
+Status v1_others_can_write(const V1Source& v1, const std::string& rel, std::string& why) {
+    why.clear();
 #if !defined(_WIN32)
     struct stat st {};
-    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
-        ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
-        return "another login could write it, so v1 does not read it";
+    if (::fstatat(v1.root_fd(), rel.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        return errno == ENOENT || errno == ENOTDIR ? Status::Ok() : Status::IoError("import: lstat " + rel + ": " + std::strerror(errno));
+    }
+    if (!S_ISLNK(st.st_mode) && ((st.st_mode & 0022) != 0 || st.st_uid != ::geteuid())) {
+        why = "another login could write it, so v1 does not read it";
     }
 #else
     (void)v1, (void)rel;
 #endif
-    return {};
+    return Status::Ok();
 }
 
 std::string v2_instance(std::string_view v1_instance) {
@@ -201,6 +230,12 @@ std::size_t v1_context_start(const std::vector<V1Entry>& entries) noexcept {
         if (entries[i - 1].kind == kV1ContextBoundary) return i;
     }
     return 0;
+}
+
+std::string v1_tab(std::uint64_t id, const V1SessionInfo& info) {
+    std::string name = info.name.empty() ? info.harness_name : info.name;
+    for (char& c : name) c = static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    return "session " + std::to_string(id) + " of " + info.ai_name + (name.empty() ? "" : " (\"" + name + "\")");
 }
 
 }  // namespace nexus::app::migration
