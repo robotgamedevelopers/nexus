@@ -202,6 +202,7 @@ public:
     void paragraph(PrLayoutNode node, std::optional<TextBlock> block) override {
         selection_.paragraph(node, prColor16FromColor(set_.selection), block);
     }
+    void goes_on(PrLayoutNode node, std::string_view between) override { selection_.goes_on(node, between); }
     void quote_as(PrLayoutNode node, std::string text) override { selection_.quote_as(node, std::move(text)); }
     ReplySink::ImageMarks image(PrLayoutNode box, const ReplyImageDrawn& image) override {
         ReplySink::ImageMarks marks;
@@ -212,7 +213,10 @@ public:
         }
         return marks;
     }
-    void aside(PrLayoutNode node) override { asides_.push_back(node); }
+    void aside(PrLayoutNode node) override {
+        asides_.push_back(node);
+        selection_.aside(node);
+    }
     bool selected() const override { return !selection_.pieces().empty(); }
 
     // ---- A round ----

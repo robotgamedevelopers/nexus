@@ -232,6 +232,48 @@ void another_account() {
     CHECK(goes_with_the_turn(*mgr->session("7")) && mgr->session("7")->vendor_session_id == "new-one");
 }
 
+// The AI's directory is another than the one its conversation was held in: Claude keeps a conversation by its directory, so
+// the old one is not asked for, and the first prompt has the summary (v1 supervisor.cpp:2183-2212).
+void another_directory() {
+    for (const bool recorded : {true, false}) {     // where it was held is in its record, or only where it worked until now
+        st::MemFs mem;
+        std::unique_ptr<st::Store> store;
+        CHECK(st::Store::open(mem, "dir", st::OpenOptions{}, store).is_ok());
+        SessionSnapshot s = owing();
+        s.config.harness = Harness::Claude;
+        s.config.binary = "/usr/bin/claude";
+        s.config.account_home = "/srv/harness/claude/ada";
+        s.vendor_session_id = "019a53cc-3333-7ccc-8ccc-000000000003";
+        if (recorded) s.vendor_session_dir = "/srv/ada";
+        s.summary_owed = false;
+        CHECK(store->transact([&](st::Transaction& tx) {
+            return tx.put(std::string(DriverSessionManager::kSessionKind), "7", encode_session_record(s), st::SchemaVersion{1, 1, 1});
+        }).is_ok());
+        std::vector<std::string> writes;
+        MockProcessHost host([&](std::string_view line) -> std::vector<std::string> {
+            writes.emplace_back(line);
+            return {};
+        });
+        std::unique_ptr<DriverSessionManager> mgr;
+        CHECK(DriverSessionManager::open(*store, host, "guid-d", "/srv", mgr, {}, 1000).is_ok());
+        mgr->set_admin_authority([](const std::string& ai) { return ai == "ada"; });
+        mgr->set_wall_wrapper([](const SessionConfig&, const HarnessLaunchOptions&, std::vector<std::string>& argv, std::vector<int>&) {
+            argv.insert(argv.begin(), {"/test/wall-exec", "--"});
+            return Status::ok();
+        });
+        SessionConfig cfg = mgr->session("7")->config;
+        cfg.project_dir = "/srv/ada-moved";
+        CHECK(mgr->create_or_update_session(cfg).is_ok());
+        CHECK(mgr->submit_prompt("7", "Water them.", nullptr, false, 2000).is_ok());
+        CHECK(host.spawned_specs().size() == 1);
+        const auto& argv = host.spawned_specs()[0].argv;
+        CHECK(std::find(argv.begin(), argv.end(), "--resume") == argv.end());
+        CHECK(std::count_if(writes.begin(), writes.end(), [](const std::string& w) {
+                  return w.find("fresh harness session") != std::string::npos && w.find("Water them.") != std::string::npos;
+              }) == 1);
+    }
+}
+
 void lost(Harness harness, bool is_peer) {
     st::MemFs mem;
     std::unique_ptr<st::Store> store;
@@ -448,6 +490,7 @@ int main() {
     carried();
     too_long_with_it();
     another_account();
+    another_directory();
     for (const bool is_peer : {false, true}) {
         for (const Harness h : {Harness::Codex, Harness::Grok, Harness::Antigravity, Harness::Muse}) lost(h, is_peer);
     }

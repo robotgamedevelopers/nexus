@@ -13,6 +13,7 @@ load(
     "COMMAND_PROBLEMS",
     "LOGOUT_NEEDS_ENTER",
     "MERGE_TAKES_NOTHING",
+    "PURCHASE_COMMANDS",
     "REMOVED_COMMANDS",
     "RESTART_TAKES_NOTHING",
     "TAKES_NOTHING",
@@ -91,9 +92,10 @@ def _command_problem(name):
     return fill(TAKES_NOTHING, command = name) + (" " + usage[0] if usage else "")
 
 def nexus_command(text, config):
-    """Whether the text is a command nexus runs itself, in every state."""
+    """Whether the text is a command nexus runs itself, in every state. One that would buy usage is: held with other words
+    it would be one message with them, and the server's answer would be all that is left of it."""
     words = text.split()
-    return bool(words) and (words[0] == "/help" or words[0] in config.get("prompt_commands", NEXUS_COMMANDS))
+    return bool(words) and (words[0].lower() in PURCHASE_COMMANDS or words[0] == "/help" or words[0] in config.get("prompt_commands", NEXUS_COMMANDS))
 
 def slash_command(text, config):
     """Whether the text is a command of any kind, a removed one among them, and so never a prompt for the AI."""
@@ -249,5 +251,7 @@ def test_the_locked_table():
     for what, got, want in rows:
         if got != want:
             fail(what + ": " + str(got) + ", the table says " + str(want))
+    if _ops("Enter", "/Extra-Usage now", held = True) != ["send"] or _ops("Command+Enter", "/upgrade", held = True) != ["send"]:
+        fail("a command that would buy usage goes alone")
     if _ops("Command+Shift+Enter", "/info", busy = True, held = True, queued = 2) != ["send"]:
         fail("a command is never held, queued or a full send")

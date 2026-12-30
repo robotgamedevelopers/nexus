@@ -397,10 +397,12 @@ void UnifiedWindowEngine::show_new_page(NewSession made) {
     new_sessions_.push_back(std::move(made));
 }
 
-sync::Status UnifiedWindowEngine::close_shown_session() {
+sync::Status UnifiedWindowEngine::close_shown_session(bool confirmed) {
     const auto sid = shown_session();
     if (sid == 0) return sync::Status::make(sync::Code::Refused, "the tab shows no session");
-    const auto cue = [&] { (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content()); };
+    const auto cue = [&] {
+        if (!confirmed) (void)shell_.sounds().raise(window::sound_event::kSessionClosed, shell_.client_lock().draws_content());
+    };
     if (auto* page = new_page(sid)) {
         page->closed = true;
         leave_new_page(*page, "closed");
@@ -408,7 +410,7 @@ sync::Status UnifiedWindowEngine::close_shown_session() {
         return sync::Status::ok();
     }
     const auto* open = shell_.tab_sessions(shell_.tab_strip().active_tab_id());
-    if (open == nullptr || open->size() < 2) {
+    if (!confirmed && (open == nullptr || open->size() < 2)) {
         enter_command("/clear", 0.0);
         return sync::Status::ok();
     }
@@ -553,6 +555,7 @@ void UnifiedWindowEngine::fill_new_session(NewSession& made) {
     made.on_page = false;
     const auto sid = made.made;
     if (auto* tab = shell_.tab_strip().find_tab_mut(made.tab_id); tab != nullptr) tab->session_id = sid;
+    shell_.picker_follows(made.page, sid);
     auto page = std::exchange(shell_.draft_for_session(made.page), {});
     // What stood unsent in a loaded session's prompt goes with nothing that was entered on the page.
     auto own = std::exchange(shell_.draft_for_session(sid), {});

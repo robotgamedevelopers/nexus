@@ -434,6 +434,12 @@ store::Status enqueue_action_in_tx(store::Transaction& tx,
     return enqueue_row_in_tx(tx, cmd, SubmitPromptRequest{session_id, text}, cmd.name, out_request_id, out_enqueue_seq);
 }
 
+std::uint64_t last_outbox_place(const store::Store& store) {
+    std::uint64_t place = 0;
+    const auto last = store.get(kKindPromptOutbox, kOutboxSeqKey);
+    return last && decode_u64_be(last->value, place) ? place : 0;
+}
+
 bool action_waits_in_tx(const store::Transaction& tx, const std::string& session_id, std::string_view action) {
     const auto rows = tx.list(kKindPromptOutbox, kOutboxEntryPrefix);
     return std::any_of(rows.begin(), rows.end(), [&](const auto& row) {

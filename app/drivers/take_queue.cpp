@@ -159,7 +159,7 @@ Status DriverSessionManager::take_queue(const std::string& session_id, std::stri
     return stopped.status;
 }
 
-void DriverSessionManager::show_in_turn(Runtime& rt, const std::string& text, bool was_peer) {
+void DriverSessionManager::show_in_turn(Runtime& rt, const std::string& text, bool was_peer, bool goal_command) {
     if (!was_peer) {
         const auto before = rt.snap.transcript.size();
         seal_growing_internal(rt, true);
@@ -168,8 +168,10 @@ void DriverSessionManager::show_in_turn(Runtime& rt, const std::string& text, bo
         }
     }
     if (text.empty()) return;       // all of it is shown already
-    rt.snap.transcript.push_back(SessionSnapshot::TranscriptItem{SessionSnapshot::TranscriptItem::Kind::UserPrompt,
-                                                                 rt.snap.open_turn, scrub_text(text), false});
+    SessionSnapshot::TranscriptItem shown{SessionSnapshot::TranscriptItem::Kind::UserPrompt, rt.snap.open_turn,
+                                          scrub_text(text), false};
+    shown.goal_command = goal_command;
+    rt.snap.transcript.push_back(std::move(shown));
 }
 
 Status DriverSessionManager::queue_into_turn(Runtime& rt, const std::string& session_id, std::string_view join,

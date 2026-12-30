@@ -11,6 +11,10 @@ NONE = "No active goal. Use `/goal <text>` to set one."
 # "off" is no longer a form anyone is shown; it still clears.
 CLEAR = ["clear", "off"]
 
+def sets_goal(text):
+    """Whether what was typed after /goal sets a goal: nothing typed asks for it, and a word of CLEAR clears it."""
+    return text != "" and text not in CLEAR
+
 def goal_command(ask):
     """{"set": the goal, "" to clear it} or {"say": what the conversation answers} for what was typed after /goal."""
     text = ask["text"]
@@ -18,7 +22,7 @@ def goal_command(ask):
         if not ask["goal"]:
             return {"say": NONE}
         return {"say": (KEPT_HEADING if ask["kept"] else HEADING) + "\n\n" + ask["goal"]}
-    return {"set": "" if text in CLEAR else text}
+    return {"set": text if sets_goal(text) else ""}
 
 def remind_ms():
     return REMIND_MINUTES * 60 * 1000
@@ -31,6 +35,8 @@ def test_goal_command():
         ("win the match", "", False, {"set": "win the match"}),
         ("clear", "win", False, {"set": ""}),
         ("off", "win", True, {"set": ""}),
+        ("Off", "", False, {"set": "Off"}),
+        ("Clear", "", False, {"set": "Clear"}),
         ("clear the table", "", False, {"set": "clear the table"}),
     ]:
         if goal_command({"text": text, "goal": goal, "kept": kept}) != want:

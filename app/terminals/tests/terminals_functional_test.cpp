@@ -10,6 +10,7 @@
 //   env      the shell's environment holds no NEXUS_ variable, and TERM is xterm-256color
 //   relink   a shell keeps running with no link, and a window that links again finds it as it left it
 //   flood    a shell that writes without end leaves the others and the window's keys alone
+//   paste    a paste to a program that does not read yet waits for it, at most 1 MiB of it
 //   stop     the server's end ends every shell
 //   asks     a program that asks the emulator and never reads the answers (Prax only)
 //   ssh      the title of a terminal whose shell runs ssh is where that goes (Prax only)
@@ -356,6 +357,35 @@ void test_flood() {
     CHECK(r.shows(loud, "stopped-42"));
 }
 
+void test_paste() {
+    // As much as may wait is there, whole.
+    {
+        Rig r;
+        const TerminalId id = r.open();
+        r.window.input(id, "stty -echo raw; : > " + work + "/asked; while [ ! -e " + work + "/while ]; do sleep 0.05; done;"
+                           " last=$(head -c 1000001 | tail -c 1); stty sane; echo last-$last-$((6*7))\r");
+        CHECK(r.until([&] { return ::access((work + "/asked").c_str(), F_OK) == 0; }));
+        r.window.input(id, std::string(1000000, 'x') + "Y");
+        CHECK(r.until([&] { return r.window.unanswered() == 0; }));
+        std::ofstream(work + "/while") << "read";
+        CHECK(r.shows(id, "last-Y-42"));
+    }
+    // Of more, what is past the limit is refused: what is typed later comes after no more than that.
+    Rig r;
+    const TerminalId id = r.open();
+    r.window.input(id, "stty -echo raw; : > " + work + "/asked2; while [ ! -e " + work + "/while2 ]; do sleep 0.05; done;"
+                       " head -c 1000000 > /dev/null; echo read-$((6*7)); last=$(head -c 300000 | tail -c 1);"
+                       " echo last-$last-$((6*7)); cat > /dev/null\r");     // what is left of it is not echoed over that
+    CHECK(r.until([&] { return ::access((work + "/asked2").c_str(), F_OK) == 0; }));
+    r.window.input(id, std::string(2500000, 'x'));
+    r.window.resize(id, 190, 10);       // told of once every piece before it was taken or refused
+    CHECK(r.until([&] { const auto v = r.find(id); return v && v->columns == 190; }));
+    std::ofstream(work + "/while2") << "read";
+    CHECK(r.shows(id, "read-42"));
+    r.window.input(id, std::string(400000, 'Z'));
+    CHECK(r.shows(id, "last-Z-42"));
+}
+
 void test_stop() {
     int pid = 0;
     {
@@ -510,6 +540,7 @@ int main(int argc, char** argv) {
     const std::vector<std::pair<std::string, void (*)()>> groups = {
         {"create", test_create}, {"modes", test_modes}, {"resize", test_resize}, {"exit", test_exit},
         {"close", test_close}, {"env", test_env}, {"relink", test_relink}, {"flood", test_flood},
+        {"paste", test_paste},
         {"stop", test_stop}, {"asks", test_asks}, {"late", test_late}, {"ssh", test_ssh}, {"held", test_held}, {"none", test_none}};
     ::signal(SIGPIPE, SIG_IGN);
     for (const auto& [name, run] : groups) {
@@ -525,6 +556,6 @@ int main(int argc, char** argv) {
         std::printf("app_terminals_functional_test %s: ok\n", name.c_str());
         return 0;
     }
-    std::fprintf(stderr, "usage: app_terminals_functional_test create|modes|resize|exit|close|env|relink|flood|stop|asks|held|none\n");
+    std::fprintf(stderr, "usage: app_terminals_functional_test create|modes|resize|exit|close|env|relink|flood|paste|stop|asks|held|none\n");
     return 2;
 }

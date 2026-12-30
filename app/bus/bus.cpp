@@ -227,6 +227,12 @@ void push_nexus_notice(BusState& st, std::string_view to_ai, std::string_view su
     st.messages.push_back(std::move(notice));
 }
 
+// The session of an AI that is no longer one of this nexus. What waits in it (old mail an import brought over) starts
+// nothing and is not tried: it lies until the AI is put back.
+bool of_removed_ai(const BusState& st, const SessionEndpoint& sess) {
+    return std::any_of(st.ais.begin(), st.ais.end(), [&](const AiEndpoint& ai) { return ai.ai_uid == sess.ai_uid && ai.removed; });
+}
+
 void claim_homeless_held(BusState& st, std::string_view ai_name, std::uint64_t cont, std::uint64_t now_ms) {
     const std::string ai_low = ascii_lower(ai_name);
     for (auto& m : st.messages) {
@@ -947,11 +953,25 @@ Status BusEngine::add_ai(std::string name, std::string default_instance,
                                    "use valid endpoint name");
         }
     }
+    const std::uint64_t now_ms = clock_.now_ms();
     std::lock_guard<std::mutex> lock(mu_);
     friends_dirty_ = true;
     return mutate_writable([&](BusState& st) {
-        if (const auto* existing = find_ai(st, name)) {
+        if (auto* existing = find_ai_mut(st, name)) {
             if (!existing->removed) return Status::Ok();
+            // Put back: the same AI, with its sessions and what waits for them.
+            existing->removed = false;
+            existing->name = name;
+            existing->default_instance = default_instance;
+            existing->outside_endpoints = outside_endpoints;
+            const std::uint64_t uid = existing->ai_uid;
+            notify_sent_and_bridge_withdraw(st, ascii_lower(name));
+            for (const auto& o : outside_endpoints) notify_sent_and_bridge_withdraw(st, ascii_lower(o));
+            if (const std::uint64_t cont = ensure_continuing_session(st, uid); cont != 0) {
+                claim_homeless_held(st, name, cont, now_ms);
+            }
+            release_held_if_ready_locked(st, now_ms);
+            return Status::Ok();
         }
         AiEndpoint ep;
         ep.ai_uid = st.next_ai_uid++;
@@ -1006,7 +1026,11 @@ Status BusEngine::remove_ai(std::string name) {
             if (ascii_lower(m.to_ai) == ai_low &&
                 (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed)) {
                 m.stage = MessageStage::Returned;
-                m.hold_reason = "recipient AI '" + ai->name + "' removed";
+                // v1 Hub::returnedLine; what was never given to a turn was cut out of none.
+                m.hold_reason = ai->name + " is no longer an AI of this nexus" +
+                                (m.replay_order != 0 ? ", and a restart of nexus cut the turn this message was given in, so it "
+                                                       "may never have been read" : "") +
+                                ". It will not be given again; send it to another AI if it is still wanted.";
                 const auto* from = find_ai(st, m.from_ai);
                 if (from != nullptr && !from->removed && from != ai &&
                     (kinds_off_of(avail_, m.from_ai) & bit(NoteKind::AiRemoved)) == 0) {
@@ -1014,19 +1038,9 @@ Status BusEngine::remove_ai(std::string name) {
                 }
             }
         }
-        st.continuing_sessions.erase(ai->ai_uid);
-        for (auto it = st.wakes.begin(); it != st.wakes.end();) {
-            if (ascii_lower(it->author_ai) == ai_low) {
-                it = st.wakes.erase(it);
-            } else if (ascii_lower(it->target_ai) == ai_low) {
-                push_nexus_notice(st, it->author_ai, "Timer cancelled: recipient removed",
-                                  "Scheduled wake " + it->id + " for " + ai->name + " was cancelled because " + ai->name + " was removed.",
-                                  now_ms, false);
-                it = st.wakes.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        // The session it goes on in is kept for when it is put back (add_ai: ensure_continuing_session looks that it is there).
+        // Its timed messages stay until they are due, as v1's do: one for an AI that is gone then is dropped and its author
+        // told (tick), and one of an AI put back before that is given.
         st.stopped.erase(ai_low);
         st.await_person.erase(ai_low);
         ai->removed = true;
@@ -1181,7 +1195,12 @@ Status BusEngine::archive_session(std::uint64_t session_id) {
 
         for (auto& m : st.messages) {
             if (m.to_session != session_id) continue;
-            if (m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed) {
+            // Mail this tab may or may not have had: the session that goes on is told of it, for nothing tells a closed
+            // tab. It stays Unknown, so it is never given again as new. With no other session open it stays, and is told
+            // when the person loads the tab again.
+            const bool untold = m.stage == MessageStage::Unknown && !m.unknown_told_to_ai && new_cont != 0 &&
+                                fault_ != BusFault::StrandUnknown;
+            if (untold || m.stage == MessageStage::Queued || m.stage == MessageStage::Held || m.stage == MessageStage::WakeFailed) {
                 m.to_session = new_cont;
                 m.moved_to = new_cont;
                 m.moved_at_ms = now_ms;
@@ -2390,6 +2409,10 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
                     rep.status = Status::Refused("not_live", "session is not live", "dispatch live session");
                     return rep;
                 }
+                if (of_removed_ai(scratch.st, *fast_sess)) {
+                    rep.status = Status::Ok();
+                    return rep;
+                }
                 const Presence fast_pres = find_presence_ci(scratch.st, fast_sess->ai_name);
                 const std::string fast_ai = ascii_lower(fast_sess->ai_name);
                 if (scratch.st.stopped.count(fast_ai) != 0 || scratch.st.await_person.count(fast_ai) != 0) {
@@ -2437,6 +2460,7 @@ DispatchReport BusEngine::dispatch_batch(std::uint64_t session_id, DispatchScrat
             if (!sess || sess->archived) {
                 return Status::Refused("not_live", "session is not live", "dispatch live session");
             }
+            if (of_removed_ai(st, *sess)) return Status::Ok();
             const std::string ai_low = ascii_lower(sess->ai_name);
             const Presence pres = st.presences.count(ai_low) ? st.presences.at(ai_low) : Presence{};
             const DriverSessionState drv = drivers_.count(session_id) ? drivers_.at(session_id) : DriverSessionState{};

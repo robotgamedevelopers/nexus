@@ -62,9 +62,17 @@ func validID(s string) bool {
 type refusal struct {
 	msg, remedy string
 	code        int
+	kind        error // errNoSuchEntry for an ID that names no entry; nil otherwise
 }
 
 func (e *refusal) Error() string { return e.msg }
+
+func (e *refusal) Unwrap() error { return e.kind }
+
+func noSuchEntry(store, session, id string) error {
+	return &refusal{msg: fmt.Sprintf("no such entry %q in session %q", id, session), remedy: indexCmd(store, session),
+		code: 2, kind: errNoSuchEntry}
+}
 
 func refuse(remedy, format string, a ...any) error {
 	return &refusal{msg: fmt.Sprintf(format, a...), remedy: remedy, code: 2}
@@ -137,6 +145,7 @@ func entryRelPath(s, id string) string { return path.Join("entries", s, id+".jso
 var (
 	errSymlink       = errors.New("symlinks are not permitted inside cairn store")
 	errNoSuchSession = errors.New("no such session")
+	errNoSuchEntry   = errors.New("no such entry")
 )
 
 type rootStore struct {
@@ -174,19 +183,15 @@ func openRootStore(store string, create, allowRootSymlink bool) (*rootStore, err
 		if !info.IsDir() {
 			return nil, fmt.Errorf("store %q is not a directory", store)
 		}
-		var r *os.Root
-		if clean == "/" {
-			r, err = os.OpenRoot(clean)
-		} else {
-			pRoot, perr := os.OpenRoot(filepath.Dir(clean))
-			if perr != nil {
-				return nil, perr
-			}
-			r, err = pRoot.OpenRoot(filepath.Base(clean))
-			_ = pRoot.Close()
-		}
+		// Opened by its own path, for the directory above it may be one this process cannot read; and held to be the
+		// one looked at, so that no link put there meanwhile is followed.
+		r, err := os.OpenRoot(clean)
 		if err != nil {
 			return nil, err
+		}
+		if now, serr := r.Stat("."); serr != nil || !os.SameFile(info, now) {
+			_ = r.Close()
+			return nil, fmt.Errorf("%w: %s", errSymlink, store)
 		}
 		return &rootStore{path: store, root: r, noSymlinks: true}, nil
 	}
@@ -870,7 +875,7 @@ func readEntryIn(h *rootStore, session, id string) (entryFile, time.Time, error)
 	name := entryPath(h.path, session, id)
 	raw, err := h.readFile(rel)
 	if os.IsNotExist(err) {
-		return ef, time.Time{}, refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
+		return ef, time.Time{}, noSuchEntry(h.path, session, id)
 	}
 	if err != nil {
 		if errors.Is(err, errSymlink) {
@@ -920,7 +925,7 @@ func receiptIn(h *rootStore, session, id string) (row, string, error) {
 			return r, bodies[i], nil
 		}
 	}
-	return row{}, "", refuse(indexCmd(h.path, session), "no such entry %q in session %q", id, session)
+	return row{}, "", noSuchEntry(h.path, session, id)
 }
 
 func receipt(store, session, id string) (row, string, error) {

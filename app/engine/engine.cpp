@@ -2563,6 +2563,19 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // One that is no longer in the person's list is no AI of this nexus: nothing is taken for it, and its senders are told
+        // of what waited. Only by files that were read whole: an AI that is not there is otherwise unknown, not gone.
+        if (loaded.files_present && !loaded.incomplete && !loaded.fell_back) {
+            for (const auto& ai : before_roster.ais) {
+                const bool listed = std::any_of(roster_ais_.begin(), roster_ais_.end(), [&ai](const std::string& name) {
+                    return bus::ascii_lower(name) == bus::ascii_lower(ai.name);
+                });
+                if (ai.removed || listed) continue;
+                if (const auto gone = bus_->remove_ai(ai.name); !gone.ok) {
+                    return Status{Code::os, 0, "A9 BusEngine::remove_ai failed: " + gone.message};
+                }
+            }
+        }
         // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
         std::set<std::string> added;
         for (const std::string& ai_name : roster_ais_) {
@@ -3584,6 +3597,7 @@ Status UnifiedServerEngine::open_components(
             wreq.working_directory = helper_run_dir();
             wreq.server_helper = true;
         }
+        wreq.session_notes_dir = prep.session_notes_dir;
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);
@@ -4464,6 +4478,8 @@ void UnifiedServerEngine::close() {
     }
     active_reserves_.clear();
     recover_prompts_ = true;
+    doubt_said_at_.clear();
+    place_before_.reset();
     published_activity_.clear();
     published_stamp_.clear();
     transcript_log_.clear();
@@ -4540,6 +4556,13 @@ drivers::Status apply_slash_command(drivers::DriverSessionManager& drivers, bus:
 }
 
 }  // namespace
+
+// Whether a typed line gives the AI something: a prompt, or a goal set.
+static bool gives_the_ai(starlark::StarlarkHost* host, const std::optional<SlashRoute>& route) {
+    if (!route) return false;
+    if (route->op != "goal" || route->args.size() != 1) return route->op == "prompt";
+    return sets_goal(host, route->args[0]);
+}
 
 bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text) {
     const auto route = route_slash_command(host, text);
@@ -4941,16 +4964,28 @@ store::Status UnifiedServerEngine::record_prompt_result(const sync::PromptOutbox
             return store::Status::failed("invalid previous session status");
         }
     }
+    const auto after_doubt = [this](const sync::PromptOutboxRecord& sent) {
+        const auto said = doubt_said_at_.find(sent.session_id);
+        return sent.enqueue_seq > (said != doubt_said_at_.end() ? said->second : place_before_.value_or(0));
+    };
     bool clean_success = false;
     if (!result || result->error_code == "dispatch_uncertain") {
         status.uncertain_dispatch = true;
         status.uncertain_request_id = row.request_id;
         status.error_code = "dispatch_uncertain";
         status.error_message = "Prompt delivery could not be confirmed. Check the transcript before retrying.";
+        doubt_said_at_[row.session_id] = sync::last_outbox_place(*store_);
     } else if (!result->ok) {
         status.error_code = "dispatch_failed";
         status.error_message = "The driver could not accept this prompt.";
         if (status.uncertain_dispatch) status.error_message += " A prior delivery is still unconfirmed.";
+    } else if (status.uncertain_dispatch && row.action.empty() && after_doubt(row) &&
+               gives_the_ai(starlark_.get(), route_slash_command(starlark_.get(), row.prompt))) {
+        // The person sent it with the doubt before them. One that waited here already did not have their eye on it.
+        status.uncertain_dispatch = false;
+        status.uncertain_request_id.clear();
+        status.error_code.clear();
+        status.error_message.clear();
     } else if (status.error_code == "dispatch_failed") {
         // Success clears a confirmed failure. An older unconfirmed delivery stays.
         if (status.uncertain_dispatch) {
@@ -5012,6 +5047,7 @@ static bool has_answer(const drivers::SessionSnapshot& snap) {
 }
 
 store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms) {
+    if (!place_before_) place_before_ = sync::last_outbox_place(*store_);
     if (recover_prompts_) {
         // While an import holds the AIs only a load is done, and the rest of this is done with the person's word.
         if (!import_held_) {
@@ -5049,7 +5085,7 @@ store::Status UnifiedServerEngine::dispatch_window_prompts(std::uint64_t now_ms)
             const bool is_prompt = route && route->op == "prompt";
             const bool is_goal = route && !is_action && route->op == "goal" && route->args.size() == 1;
             bool goal_set = false;
-            const bool sets_goal = is_goal && !route->args[0].empty() && route->args[0] != "clear";
+            const bool sets_goal = is_goal && gives_the_ai(starlark_.get(), route);
             if ((is_prompt || sets_goal) && ai_facts_) {
                 if (const auto* asked = drivers_->session(row.session_id)) ai_facts_->prompted(asked->config.ai_name);
             }
@@ -5155,9 +5191,7 @@ sync::PromptFate UnifiedServerEngine::prompt_fate(const sync::PromptOutboxRecord
         const bool stops = route && (route->op == "stop" || route->op == "restart");
         return stops ? sync::PromptFate::Always : sync::PromptFate::Again;
     }
-    const bool starts = route && (route->op == "prompt" || (route->op == "goal" && route->args.size() == 1 &&
-                                                            !route->args[0].empty() && route->args[0] != "clear"));
-    if (starts && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
+    if (gives_the_ai(starlark_.get(), route) && drivers_->session(row.session_id) != nullptr) (void)person_starts_ai(row.session_id, now_ms);
     return sync::PromptFate::Taken;
 }
 
@@ -5311,7 +5345,7 @@ store::Status UnifiedServerEngine::project_driver(const drivers::SessionSnapshot
         input.queued_person_prompts.push_back(row->prompt);
         input.prompts_applied = row->enqueue_seq;
     }
-    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives later submissions.
+    // Dispatch failures survive idle ticks. An unconfirmed delivery also survives what was submitted before it was said.
     if (const auto old = store_->get(sync::kKindSessionStatus, input.session_id_str)) {
         sync::SessionStatusRecord prior;
         if (!sync::decode_session_status_record(old->value, prior)) return store::Status::failed("invalid session status");
@@ -7578,7 +7612,18 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         // that came before the drop has no note: its answer reaches nobody.
         const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
                                                                                  : nullptr;
-        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The note below is said beside what is left of a long answer, never lost with the rest.
+        const auto answered = [&](broker::McpServer::Reply reply) {
+            if (!mcp_only || !reply || rpc_tool.rfind("nexus_", 0) != 0) {
+                return broker_->handle_json(caller, request_json, std::move(reply));
+            }
+            std::string said = broker_->handle_json(caller, request_json, [this, conn, caller, rpc_tool, reply](std::string late) {
+                if (!hold_long_answer(conn, caller, rpc_tool, late, reply)) reply(std::move(late));
+            });
+            if (hold_long_answer(conn, caller, rpc_tool, said, reply)) said.clear();
+            return said;
+        };
+        if (!note) return answered(std::move(on_reply));
         const auto told = [note](std::string said) {
             if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
             return said;
@@ -7586,7 +7631,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (on_reply) {
             on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
         }
-        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
+        return told(answered(std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)

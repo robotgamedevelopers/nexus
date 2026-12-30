@@ -88,6 +88,7 @@ app_bus_tlc(app_bus_tlc_prune_live AppBusPrune witnesses/WAppBusPruneLive.cfg in
 app_bus_tlc(app_bus_tlc_prune_current AppBusPrune witnesses/WAppBusPruneCurrent.cfg invariant PROPERTY FiresOnce)
 app_bus_tlc(app_bus_tlc_prune_aside AppBusPrune witnesses/WAppBusPruneAside.cfg invariant PROPERTY FiresOnce)
 app_bus_tlc(app_bus_tlc_prune_open AppBusPrune witnesses/WAppBusPruneOpen.cfg invariant PROPERTY PrunedOnlyClosed)
+app_bus_tlc(app_bus_tlc_strand_unknown AppBusPrune witnesses/WAppBusStrandUnknown.cfg invariant PROPERTY UnknownIsTold)
 app_bus_tlc(app_bus_tlc_prune_backward AppBusPrune witnesses/WAppBusPruneBackward.cfg invariant
             PROPERTY OccurrenceGivenOnce)
 foreach(seed 1 2 3)
@@ -96,6 +97,8 @@ foreach(seed 1 2 3)
 endforeach()
 app_bus_tlc(app_bus_tlc_prune_trace_faulty_live AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
             WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunelive)
+app_bus_tlc(app_bus_tlc_prune_trace_faulty_strand AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
+            WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY strandunknown)
 app_bus_tlc(app_bus_tlc_prune_trace_faulty_current AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches
             WALK app_bus_prune_walk DATA AppBusPruneTraceData SEED 1 STEPS 300 FAULTY prunecurrent)
 app_bus_tlc(app_bus_tlc_prune_trace_faulty_aside AppBusPruneTrace AppBusPruneTrace.cfg invariant PROPERTY Matches

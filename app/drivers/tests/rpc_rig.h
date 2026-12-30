@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -28,6 +29,8 @@ struct Rig {
     std::unique_ptr<DriverSessionManager> mgr;
     std::vector<Call> starts, steers;  // the prompts and the steers written to the harness
     std::size_t stops = 0;
+    std::string goal_id;                // of the last goal it was asked to set
+    std::function<void(std::string_view)> on_line;      // each line written to it
     std::uint64_t now = 1'000'000;
     bool ok = false;
 
@@ -38,6 +41,7 @@ struct Rig {
             if (!parse_json(line, v).is_ok() || !v.get_str("method")) return out;
             const std::string method = *v.get_str("method");
             const std::string id = v.get("id") ? v.get("id")->dump() : std::string();
+            if (on_line) on_line(line);
             if (method == "turn/start" || method == "session/prompt") {
                 starts.push_back({id, text_of(v)});
             } else if (method == "turn/steer") {
@@ -46,11 +50,13 @@ struct Rig {
                 steers.push_back({id, v.get("params")->get_str("text").value_or("")});
             } else if (method == "turn/interrupt" || method == "session/cancel") {
                 ++stops;
+            } else if (method == "thread/goal/set") {   // the walk answers it, or not
+                goal_id = id;
             } else if (h == Harness::Muse) {
                 return muse_answers::at_start(line, "root");
             } else if (method == "session/new") {
                 out.push_back(muse_answers::result(id, R"({"sessionId":"root"})"));
-            } else if (method == "thread/start") {
+            } else if (method == "thread/start" || method == "thread/resume") {
                 out.push_back(muse_answers::result(id, R"({"thread":{"id":"root"}})"));
             } else if (method == "account/read") {
                 out.push_back(muse_answers::result(id, R"({"account":{"type":"chatgpt","planType":"plus"}})"));
