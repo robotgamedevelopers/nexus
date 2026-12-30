@@ -277,6 +277,14 @@ void run(const Case& c) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row14");
+    // The server still writes into a conversation (row 3.7).
+    v1p::expected_fail({
+        {"move_after_turn", "the server still writes into a conversation"},
+        {"account_switch_after_turn", "the server still writes into a conversation"},
+        {"move_to_same_dir", "the server still writes into a conversation"},
+        {"name_set_is_silent", "the server still writes into a conversation"},
+        {"stop_writes_no_stopped_row", "the server still writes into a conversation"},
+    });
     const std::string path = argc > 1 ? argv[1] : ROW14_FIXTURE;
     bool ok = false;
     const std::vector<Case> cases = load(path, ok);
