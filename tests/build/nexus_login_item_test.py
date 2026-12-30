@@ -5,6 +5,7 @@ The script's own steps over a made-up launchd, which goes by the login item as i
 """
 import contextlib
 import errno
+import fcntl
 import io
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -30,6 +32,7 @@ class Launchd:
 
     def __init__(self):
         self.job, self.refuses, self.off = {"Label": "v1's, whose window has ended"}, False, False
+        self.late = False       # it says 5, has the job, and starts it when somebody has looked once
         self.faults, self.hangs, self.leaving = {}, False, False    # faults: what a verb answers instead, so many times
         self.app, self.starts = None, 0     # who started the app that runs: "launchd", "open" or nobody
 
@@ -57,9 +60,9 @@ class Launchd:
         if self.refuses or self.job:
             return 5
         self.job = plistlib.loads(Path(at).read_bytes())
-        if self.job.get("RunAtLoad"):
+        if self.job.get("RunAtLoad") and not self.late:
             self.start()
-        return 0
+        return 5 if self.late else 0
 
     def start(self):
         assert self.app is None, "two apps at once"
@@ -101,7 +104,13 @@ def switch(v1s=V1S):
                 there.ends(-9)
             return SimpleNamespace(returncode=0)
         run.launchd, run.command = there.call, command
-        run.v2_up = lambda: there.app is not None
+        def v2_up():
+            if there.late and there.job and not there.app:
+                there.late = False
+                there.start()
+                return False
+            return there.app is not None
+        run.v2_up = v2_up
         run.v2_processes = lambda: ["7"] if there.app else []
         run.v2_gone = lambda: not there.app
         run.end_v2 = lambda: there.ends(0)
@@ -253,6 +262,10 @@ def taken_after_all():
         text = said(lambda: run.start(None))
         assert launchd.app == "launchd" and "did not take" not in text, text
     with switch() as (run, launchd, item):
+        launchd.late, run.ways["patience"] = True, "2"      # and it has no process yet
+        text = said(lambda: run.start(None))
+        assert (launchd.app, launchd.starts) == ("launchd", 1) and "did not take" not in text, (launchd.app, text)
+    with switch() as (run, launchd, item):
         launchd.refuses = True
         launchd.call, call = (lambda verb, target, seconds=30: (1, "") if verb == "print" and item.read_bytes() != V1S
                               else call(verb, target, seconds)), launchd.call
@@ -380,6 +393,167 @@ def everywhere():
     print(f"ok   {done} faults and cuts, one at each call: a second run finishes each")
 
 
+def stale_number():
+    """The lock is held and names a number that is another program's by now: nothing is asked to end."""
+    with switch() as (run, launchd, item):
+        to = Path(run.to)
+        to.mkdir()
+        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        real, asked = os.kill, []
+        with open(to / "client.sock.lock", "w+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            try:
+                held.write(f"{os.getpid()}\n")
+                held.flush()
+                assert tool["writer"](held.name)[0] == str(os.getpid()), "the one that wrote it is not known"
+                held.seek(0)
+                held.truncate()
+                held.write(f"{other.pid}\n")
+                held.flush()
+                os.utime(held.name, (1e9, 1e9))
+                os.kill = lambda pid, what: asked.append(pid)
+                stopped(lambda: run.ask_v2(held.name), "does not say as which process", "and run this again")
+                assert not asked and "v2_app" not in run.s
+            finally:
+                os.kill = real
+                other.kill()
+                other.wait()
+    print("ok   a number that is another program's by now: nobody is asked to end")
+
+
+def asks(frame):
+    """Whether this look at the disk is the script's own."""
+    return frame.f_code.co_filename == "nexus-switch"
+
+
+def every_look():
+    """Each look at the disk fails once: that is not taken for `not there`. The step stops, or ends as it should, and again it ends
+    as it should."""
+    def app(at, version):
+        (at / "Contents").mkdir(parents=True)
+        (at / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+
+    def version(at):
+        return plistlib.loads((Path(at) / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+
+    def ready(run, launchd, item, step):
+        v1, work = Path(run.v1), Path(run.work)
+        for name in ("store/log", "accounts/one", "harness/codex/a/x", "push-guard/git-hooks/pre-push"):
+            (v1 / name).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (v1 / name).write_text(name)
+        for d in (v1 / "push-guard", v1 / "push-guard/git-hooks", v1 / "push-guard/git-hooks/pre-push"):
+            d.chmod(0o700)
+        run.tool = lambda *a, **k: "ok"
+        run.ways["codesign"] = "true"
+        app(Path(run.installed), "2.0.0" if step.startswith("back") else "1.0.80")
+        run.alone, run.exchange = lambda: None, lambda keep, new: None
+        if step in ("lift", "guard") or step.startswith("back"):
+            Path(run.to).mkdir()
+        if step.startswith("back"):
+            app(work / "app-v1-1.app", "1.0.80")
+            run.s.update(kept=str(work / "app-v1-1.app"), v1_app="1.0.80", installed=run.installed)
+            del run.app_back
+            said(lambda: run.start(None))
+        if step == "restore":
+            said(run.backup)
+            (v1 / "store/log").write_text("changed")
+        if step == "lift":
+            run.s["done"]["homes"] = 1
+            run.changed, run.moved_memories = lambda: {}, lambda: {}
+        run.save()
+
+    def acts(run, step):
+        return {"start": lambda: run.start(None), "back": run.back, "back, none": run.back, "back, killed": lambda: run.back("kill -9 7"),
+                "backup": run.backup, "restore": lambda: run.restore("v1"), "guard": run.guard, "app": run.app_, "homes": run.homes,
+                "lift": run.lift}[step]
+
+    def right(run, launchd, item, step, text):
+        v1, work = Path(run.v1), Path(run.work)
+        if step == "start":
+            return launchd.app == "launchd" and (work / "login-item.plist").read_bytes() == V1S
+        if step.startswith("back,") or step == "back":
+            return launchd.v1 == 1 and version(run.installed) == "1.0.80" and not Path(run.to).exists() and "item" not in run.s
+        if step == "backup":
+            return run.s.get("backup") and all((work / "backup/v1" / n).read_text() == n for n in ("store/log", "accounts/one"))
+        if step == "restore":
+            return (v1 / "store/log").read_text() == "store/log" and (v1 / "harness/codex/a/x").exists() and not run.s["restoring"]
+        if step == "guard":
+            return os.path.realpath(Path(run.to) / "push-guard") == str(v1 / "push-guard")
+        if step == "app":
+            return run.s.get("v1_app") == "1.0.80"
+        if step == "homes":
+            return (work / "backup/v1/harness/codex/a/x").read_text() == "harness/codex/a/x"
+        return "LIFTED" not in text     # the word is there still: nobody took it
+
+    done = 0
+    for step in ("start", "back", "back, none", "back, killed", "backup", "restore", "guard", "app", "homes", "lift"):
+        for n in range(1, 400):
+            with switch(None if step == "back, none" else V1S) as (run, launchd, item):
+                ready(run, launchd, item, step)
+                calls, armed = [0], [True]
+
+                def looks(real, counts):
+                    def look(*a, **k):
+                        if armed[0] and counts(a[0], sys._getframe(1)):
+                            calls[0] += 1
+                            if calls[0] == n:
+                                raise OSError(errno.EIO, "Input/output error", str(a[0]))
+                        return real(*a, **k)
+                    return look
+                reals = os.lstat, os.stat, tool["time"].sleep
+                os.lstat, os.stat = (looks(r, lambda _p, frame: asks(frame)) for r in reals[:2])
+                tool["open"] = looks(open, lambda p, _f: str(p).endswith("Info.plist"))
+                tool["time"].sleep = lambda s: None
+                text, why = io.StringIO(), None
+                try:
+                    with contextlib.redirect_stdout(text):
+                        try:
+                            acts(run, step)()
+                        except (tool["Stop"], OSError) as e:
+                            why = e
+                        armed[0] = False
+                        where = f"{step}, look {n}: {why!r}\n"
+                        if calls[0] >= n:
+                            if why is None:
+                                assert right(run, launchd, item, step, text.getvalue()), where + "it went on, and that is not right: " + text.getvalue()
+                            else:
+                                assert launchd.v1 == 0, where + "v1 was started"
+                                run.s = json.loads(Path(run.at).read_text())
+                                if step != "start" or not launchd.app:
+                                    acts(run, step)()
+                                assert right(run, launchd, item, step, text.getvalue()), where + "the second time: " + text.getvalue()
+                finally:
+                    os.lstat, os.stat, tool["time"].sleep = reals
+                    del tool["open"]
+                if calls[0] < n:
+                    assert why is None and n > 1, (step, why)
+                    break
+                done += 1
+        else:
+            raise AssertionError("no end of " + step)
+    print(f"ok   {done} looks at the disk, each failing once: none is taken for an answer")
+
+
+def notes_unseen():
+    """Whether there are notes of a switch is not known: they are not begun anew over the old ones."""
+    with switch() as (run, launchd, item):
+        run.lock.close()
+        run.shared.close()
+        was, real = Path(run.at).read_bytes(), os.lstat
+
+        def look(path, **k):
+            if str(path) == run.at:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, **k)
+        os.lstat = look
+        try:
+            stopped(lambda: tool["Run"](run.work), "could not be looked at")
+        finally:
+            os.lstat = real
+        assert Path(run.at).read_bytes() == was
+    print("ok   notes that cannot be looked at are not written over")
+
+
 def refused():
     with switch() as (run, launchd, item):
         launchd.refuses = True
@@ -388,11 +562,29 @@ def refused():
         said(lambda: run.v2_away(None))
         assert launchd.app is None and item.read_bytes() == V1S
     with switch() as (run, launchd, item):
-        item.unlink()
-        item.parent.rmdir()
-        item.parent.write_text("no directory")
-        text = said(lambda: run.start(None))
-        assert launchd.app == "open" and "the login item was not made v2's" in text, text
+        real = os.replace
+
+        def refuse(a, b, **k):
+            if str(b) == str(item):
+                raise OSError(errno.EPERM, "Operation not permitted")
+            return real(a, b, **k)
+        os.replace = refuse
+        try:
+            text = said(lambda: run.start(None))
+        finally:
+            os.replace = real
+        assert launchd.app == "open" and launchd.job is None and "the login item was not made v2's" in text, text
+        said(run.back)
+        assert launchd.v1 == 1 and item.read_bytes() == V1S
+    with switch() as (run, launchd, item):      # v1's cannot be kept: nothing is changed or opened
+        real, tool["shutil"].copy2 = tool["shutil"].copy2, lambda *a, **k: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error"))
+        try:
+            stopped(lambda: run.start(None), "could not be kept", "`back`, which brings v1 up")
+        finally:
+            tool["shutil"].copy2 = real
+        assert launchd.app is None and launchd.job and item.read_bytes() == V1S and "item" not in run.s
+        said(lambda: run.start(None))
+        assert launchd.app == "launchd"
     print("ok   a login item launchd does not take: v2 is opened all the same, and that is said")
 
 
@@ -411,7 +603,7 @@ def turned_off():
 
 
 for case in (opened_again, back, crashed_as_it_ended, go_again, launchd_keeps_it, launchd_is_silent, taken_after_all, item_stays, hangs,
-             everywhere, refused, turned_off):
+             everywhere, every_look, notes_unseen, stale_number, refused, turned_off):
     if not sys.argv[3:] or case.__name__ in sys.argv[3:]:
         case()
 print("nexus_login_item_test: passed")

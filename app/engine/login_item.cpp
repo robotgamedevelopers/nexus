@@ -11,6 +11,7 @@
 #if !defined(_WIN32)
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -53,19 +54,27 @@ HandOver hand_over(const std::function<Asked()>& ask) {
                          "log out and in again, and open nexus"};
 }
 
-Ended holder_ended(const std::string& lock) {
+Ended holder_ended(const std::string& socket) {
 #if defined(_WIN32)
-    (void)lock;
+    (void)socket;
     return Ended::unknown;
 #else
-    const int fd = ::open(lock.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    const int fd = ::open((socket + ".lock").c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return Ended::unknown;
     int taken = 0;
     while ((taken = ::flock(fd, LOCK_EX)) != 0 && errno == EINTR) {}
     char number = 0;
-    const ssize_t got = taken == 0 ? ::pread(fd, &number, 1, 0) : -1;
+    ssize_t got = -1;
+    struct stat there{};
+    bool listens = false, looked = false;
+    if (taken == 0) {       // both under the lock: nobody else comes or goes meanwhile
+        while ((got = ::pread(fd, &number, 1, 0)) < 0 && errno == EINTR) {}
+        listens = ::lstat(socket.c_str(), &there) == 0;
+        looked = listens || errno == ENOENT;
+    }
     ::close(fd);
-    return got < 0 ? Ended::unknown : got == 0 ? Ended::in_order : Ended::crashed;
+    if (got < 0 || !looked || (got > 0) != listens) return Ended::unknown;
+    return listens ? Ended::crashed : Ended::in_order;
 #endif
 }
 

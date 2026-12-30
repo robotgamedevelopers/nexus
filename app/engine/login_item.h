@@ -45,10 +45,12 @@ struct HandOver {
 };
 HandOver hand_over(const std::function<Asked()>& ask);
 
-// For the login item that finds another nexus: it holds still until that one, which has `lock`, has ended, and says how. A nexus
-// that ends in order takes its number out of its lock (core/platform/posix.cpp Lock::release), and one that crashed cannot. So
-// launchd's comes up after the crash of one it did not start, and a nexus that was quit stays so.
+// For the login item that finds another nexus: it holds still until that one, which listens at `socket` and has the lock beside it,
+// has ended, and says how. A nexus that ends in order removes its socket and takes its number out of the lock, in that order
+// (core/platform/posix.cpp Listener::close), and one that crashed does neither. So launchd's comes up after the crash of one it did
+// not start. Where the two do not agree, or cannot be looked at, it is not known: a nexus that was quit has to stay so, and
+// launchd's does not come up.
 enum class Ended { in_order, crashed, unknown };
-Ended holder_ended(const std::string& lock);
+Ended holder_ended(const std::string& socket);
 
 }  // namespace nexus::app::engine

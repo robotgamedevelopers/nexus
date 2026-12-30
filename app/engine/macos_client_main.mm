@@ -239,7 +239,7 @@ enum class Claim {
     look,    // takes nothing: ok is that nobody has it
     behind,  // the login item: it asks the other one for nothing, and is there when that one crashes (login_item.h)
 };
-constexpr char kQuit = 'q';  // for `behind`: the other one ended in order
+constexpr char kQuit = 'q';  // for `behind`: the other one has ended, and not by a crash that is known
 
 // ok: this process has it. busy: another has, and `answer` is what it said, 0 for nothing.
 cp::Status claim_state(const std::string& state_dir, Claim how, StateClaim& claim, char& answer) {
@@ -262,10 +262,13 @@ cp::Status claim_state(const std::string& state_dir, Claim how, StateClaim& clai
         if (status.code != cp::Code::busy || asked_to_end) return status;
         if (how == Claim::behind) {
             std::signal(SIGTERM, SIG_DFL);  // it has nothing to end in order
-            const auto end = ae::holder_ended(name + ".lock");
+            const auto end = ae::holder_ended(name);
             std::signal(SIGTERM, ask_to_end);
             if (end == ae::Ended::crashed) continue;
-            if (end == ae::Ended::in_order) answer = kQuit;
+            if (end == ae::Ended::unknown)
+                std::fprintf(stderr, "Nexus.app: whether the nexus on %s was quit or crashed is not known (%s): it is not opened "
+                                     "again. Open it by hand\n", state_dir.c_str(), status.what.c_str());
+            answer = kQuit;
             return status;
         }
         std::size_t got = 0;
@@ -544,10 +547,6 @@ int main(int argc, char** argv) {
                 status = claim_state(cfg.state_dir, Claim::take, claim, answer);
             }
             if (asked_to_end || answer == kQuit) return 0;
-            if (by_item && status.code == cp::Code::busy) {     // launchd tries it again
-                std::fprintf(stderr, "Nexus.app: %s\n", status.what.c_str());
-                return 1;
-            }
             if (answer == kShown) {
                 std::fprintf(stderr, "Nexus.app: nexus is open already on %s, and its window is shown\n",
                              cfg.state_dir.c_str());

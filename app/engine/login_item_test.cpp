@@ -78,37 +78,42 @@ void by_hand(const fs::path& dir) {
     std::printf("ok   by hand: started, refused, slow, and slow then started\n");
 }
 
-// A process that has the lock, and ends in order or not, a moment later.
+// A process that listens, and ends in order or not, a moment later; and the two ways its last words fail: a number that could not be
+// taken out as it was quit, and one that could not be written (a full disk) before it crashed.
+enum class End { quit, crash, quit_not_cleared, crash_not_written, crash_again };
 void behind(const fs::path& dir) {
-    const std::string lock = (dir / "client.sock.lock").string();
-    for (const bool crashes : {true, false, true}) {
+    namespace cp = nexus::core::platform;
+    const std::string socket = (dir / "client.sock").string(), lock = socket + ".lock";
+    for (const End how : {End::crash, End::quit, End::quit_not_cleared, End::crash_not_written, End::crash_again, End::quit}) {
         int up[2];
         CHECK(::pipe(up) == 0);
         const pid_t holder = ::fork();
         CHECK(holder >= 0);
         if (holder == 0) {
-            nexus::core::platform::Lock held;
-            if (!nexus::core::platform::Lock::try_acquire(lock, held).ok() || ::write(up[1], "u", 1) != 1) ::_exit(9);
+            cp::Listener here;
+            if (!cp::Listener::listen(socket, here).ok()) ::_exit(9);
+            if (how == End::crash_not_written && ::truncate(lock.c_str(), 0) != 0) ::_exit(9);
+            if (::write(up[1], "u", 1) != 1) ::_exit(9);
             ::usleep(300000);
-            if (crashes) (void)::raise(SIGKILL);
-            held.release();
+            if (how == End::quit) here.close();
+            else if (how == End::quit_not_cleared) (void)::unlink(socket.c_str());    // its number stays
+            else (void)::raise(SIGKILL);
             ::_exit(0);
         }
         char c = 0;
         CHECK(::read(up[0], &c, 1) == 1);
         ::close(up[0]);
         ::close(up[1]);
-        const auto end = holder_ended(lock);
+        const auto end = holder_ended(socket);
         bool held = true;
         std::int64_t pid = 0;
-        CHECK(nexus::core::platform::read_lock_holder_pid(lock, held, pid).ok() && !held);     // it held still until then
-        CHECK(end == (crashes ? Ended::crashed : Ended::in_order));
+        CHECK(cp::read_lock_holder_pid(lock, held, pid).ok() && !held);     // it held still until then
+        CHECK(end == (how == End::quit ? Ended::in_order : how == End::crash || how == End::crash_again ? Ended::crashed : Ended::unknown));
         int status = 0;
         CHECK(::waitpid(holder, &status, 0) == holder);
-        CHECK(crashes ? WIFSIGNALED(status) : WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
-    CHECK(holder_ended((dir / "none.lock").string()) == Ended::unknown);
-    std::printf("ok   behind another nexus: it holds still, and knows a crash from a quit\n");
+    CHECK(holder_ended((dir / "none").string()) == Ended::unknown);
+    std::printf("ok   behind another nexus: it holds still, knows a crash from a quit, and does not take a doubt for a crash\n");
 }
 
 #if defined(__APPLE__)

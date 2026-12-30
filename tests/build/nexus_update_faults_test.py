@@ -4,11 +4,13 @@ usage: nexus_update_faults_test.py <source root>
 The tool's own order of steps, with stand-ins for nexus, the copy and the exchange: no process, no time and no app.
 """
 import errno
+import fcntl
 import importlib.machinery
 import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -19,6 +21,7 @@ tool = importlib.util.module_from_spec(importlib.util.spec_from_loader("nexus_up
 loader.exec_module(tool)
 
 tempfile.gettempdir()    # it writes as it looks for one, which is no word of the tool's
+real_holder = tool.holder
 write, sleep, monotonic, kill = os.write, tool.time.sleep, tool.time.monotonic, os.kill
 
 
@@ -132,7 +135,7 @@ def look_that_fails():
         if len(looks) == 1:
             raise OSError(errno.EAGAIN, "Resource temporarily unavailable")
         return len(looks) < 4
-    tool.children, tool.any_there, tool.holder = lambda pid: {"--app-server": 8}, any_there, lambda state: 0
+    tool.children, tool.any_there, tool.holder = lambda pid: {"--app-server": 8}, any_there, lambda state: 0 if asked else 7
     tool.time.sleep, tool.time.monotonic, os.kill = lambda s: None, lambda: 0, lambda pid, signal: asked.append(pid)
     try:
         def check(case):
@@ -217,6 +220,45 @@ def opened_again():
     print("ok   a nexus that launchd opens again while the update waits for its end: asked to end too")
 
 
+def stale_number():
+    """The lock is held and names a number that is another program's by now: nothing is asked to end, and nexus stays as it is."""
+    with tempfile.TemporaryDirectory() as at:
+        state, asked = Path(at), []
+        lock = state / "client.sock.lock"
+        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+        with open(lock, "w+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            try:
+                held.write(f"{os.getpid()}\n")
+                held.flush()
+                assert real_holder(state) == os.getpid(), "the one that wrote it is not known"
+                held.seek(0)
+                held.truncate()
+                held.write(f"{other.pid}\n")
+                held.flush()
+                os.utime(lock, (1e9, 1e9))
+                assert real_holder(state) == -1, "another program is taken for nexus"
+                tool.holder, tool.children, os.kill = real_holder, lambda pid: {}, lambda pid, signal: asked.append(pid)
+
+                def check(case):
+                    del case.update.end
+                    case.update.state = state
+                    assert case.update.opened_again([7]) == []
+                    try:
+                        case.update.end(other.pid)
+                    except tool.Stop as e:
+                        assert "is not known to be now" in str(e), e
+                        return
+                    raise AssertionError("it went on")
+                with_case(check)
+                assert not asked, asked
+            finally:
+                os.kill = kill
+                other.kill()
+                other.wait()
+    print("ok   a number that is another program's by now: nobody is asked to end")
+
+
 def one_at_a_time():
     with tempfile.TemporaryDirectory() as at:
         first = tool.only_one(Path(at) / "updates", "nexus-switch")
@@ -232,6 +274,7 @@ def one_at_a_time():
 
 hangs()
 opened_again()
+stale_number()
 one_at_a_time()
 log_that_fails()
 exchange_that_fails()
