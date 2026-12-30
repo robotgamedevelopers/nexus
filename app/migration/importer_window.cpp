@@ -112,7 +112,6 @@ public:
         V1StoreState store;
         if (const Status st = read_v1_session_store(v1, kKind, store); !st.ok()) return st;
         for (const auto& [id, s] : store.sessions) sessions_[id] = {s.info.ai_name, s.info.account};
-        goals_ = v1.goals_unset();
         if (const Status st = read_tabs(*client); !st.ok()) return st;
         if (const Status st = read_scale(*client); !st.ok()) return st;
         if (const Status st = read_typed(*client); !st.ok()) return st;
@@ -120,6 +119,11 @@ public:
             notices_.push_back("v1's primary conversation, the installing AI's own, is no AI of the roster and has no tab in v2's "
                                "window: its place among the tabs, its selection and its unsent text, where it had them, are "
                                "not carried, and are still in v1's files");
+        }
+        for (auto& [id, goal] : v1.goals_unset()) {
+            const auto typed = goal.tab_of.empty() ? parts_.end() : parts_.find(goal.tab_of);
+            goal.in_prompt = typed == parts_.end() || (typed->second.held.empty() && typed->second.draft.empty());
+            if (goal.in_prompt) goals_[id] = goal.goal;
         }
         return name_dropped(*client);
     }
@@ -470,10 +474,7 @@ private:
             late_.push_back("unsent text to an AI with no open conversation is not carried (" + homeless +
                                "): it is still in v1's composers.txt and kept-drafts.txt");
         }
-        for (const auto& [id, goal] : goals_) {   // below what stands there: nothing sets it but the person's Enter
-            std::string& draft = drafts[id].draft;
-            draft += (draft.empty() ? "/goal " : "\n\n/goal ") + goal;
-        }
+        for (const auto& [id, goal] : goals_) drafts[id].draft = "/goal " + goal;  // where nothing was typed; only the person's Enter sets it
         if (drafts.empty()) return;
 
         const bool held = std::any_of(drafts.begin(), drafts.end(), [](const auto& d) { return !d.second.held.empty(); });

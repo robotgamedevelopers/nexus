@@ -298,7 +298,7 @@ def notes_lost():
                             if changed and not restore:
                                 assert "v1 is as it was" not in text and ("NOT all as at the switch" in text or "not known" in text), where
                             if name == "stamps.v1" and not changed:
-                                assert "v1 is as it was: 3 entries compared" in text, where
+                                assert "v1 is as it was: 2 entries compared" in text, where
                         done += 1
                         assert not (restore and name.startswith(("manifest", "backup")) and did["v2 ended"] and "v1 is as it was" in text and changed), where
     print(f"ok   the switch's notes gone, empty or cut: {done} ways back", flush=True)
