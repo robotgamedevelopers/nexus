@@ -696,6 +696,8 @@ class Run:
             lines = r.stderr.strip().splitlines() or ["(it said nothing)"]
             if self.quiet:  # an error may quote the file it is about
                 lines = [l.strip() for l in lines if l.startswith("  File ")][-1:] + [lines[-1].split(":")[0]]
+            elif lines[0].startswith("Traceback"):
+                lines = lines[-1:]
             raise Stop("v1's state does not read: " + "\n".join(lines)[-600:])
         for line in r.stderr.strip().splitlines()[-3:]:
             say("  v1's " + line)

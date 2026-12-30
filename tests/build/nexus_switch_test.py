@@ -337,8 +337,17 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             right(switch("back"), "BACK on v1")
             back_on_v1()
             # Room for what is noted of the steps, and too little for v2's store. The programs are kept already.
-            stops(switch("go", room=4 * (root / "work/state.json").stat().st_size), "v1's server: stop", "nexus-engine import exited",
-                  "NO NEXUS RUNS NOW")
+            result = switch("go", room=4 * (root / "work/state.json").stat().st_size)
+            stops(result, "v1-counted: nexus-engine import exited")     # found by the import that is tried first, with v1 up
+            assert held(root / "v1/store") and held(root / "client") and "NO NEXUS" not in result[1], result[1]
+            # And one that fills only then.
+            real = root / "engine"
+            (root / "bin/nexus-engine").rename(real)
+            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*"--to {root}/v2 "*) ulimit -f 4;; esac\nexec "{real}" "$@"\n')
+            (root / "bin/nexus-engine").chmod(0o700)
+            stops(switch("go"), "v1's server: stop", "nexus-engine import exited", "NO NEXUS RUNS NOW")
+            (root / "bin/nexus-engine").unlink()
+            real.rename(root / "bin/nexus-engine")
             right(switch("back"), "BACK on v1")
             back_on_v1()
             print("ok   back on a full disk, and back after a go that a full disk stopped with v1 ended", flush=True)
@@ -494,7 +503,7 @@ printf '%s\\n' "$all" | grep -F -e '{root}/'
             """An engine that never answers, and Control-C."""
             real = root / "engine"
             (root / "bin/nexus-engine").rename(real)
-            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*) [ -e "{root}/stuck" ] && exec sleep 600;; esac\n'
+            (root / "bin/nexus-engine").write_text(f'#!/bin/sh\ncase "$*" in "import --from"*"--to {root}/v2 "*) [ -e "{root}/stuck" ] && exec sleep 600;; esac\n'
                                                    f'exec "{real}" "$@"\n')
             (root / "bin/nexus-engine").chmod(0o700)
             (root / "stuck").touch()
