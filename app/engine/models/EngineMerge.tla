@@ -73,7 +73,7 @@ Type(i) ==
     /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1 /\ UNCHANGED <<queued, gave, after>>
        ELSE /\ queued' = [queued EXCEPT ![i] = @ + 1]
             /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1] ELSE UNCHANGED after
-            /\ UNCHANGED gave
+            /\ UNCHANGED <<held, gave>>
     /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, dropped, owed, opened, answered, back, gave, after,
                    fresh, lives, passruns, crashes>>
 
