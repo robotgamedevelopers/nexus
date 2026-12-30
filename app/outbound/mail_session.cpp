@@ -551,8 +551,9 @@ public:
         }
         if (auto stop = read_reply(read_line, reply)) return failed(*stop);
         if (reply.code != 250) return Stop{Outcome::failed, "SMTP send failed: DATA: " + reply_words(reply)};
-        // QUIT, as smtplib's close: a failure to say it is no failure of the call.
-        if (auto stop = send_text(conn_, "QUIT\r\n"); stop && stop->outcome != Outcome::failed) return stop;
+        // QUIT, as smtplib's close: the server has the message, so a failure to say it, or no time left for it, is no
+        // failure of the call.
+        (void)send_text(conn_, "QUIT\r\n");
         return std::nullopt;
     }
 

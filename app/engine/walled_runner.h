@@ -116,6 +116,8 @@ struct SeatWallRequest {
     std::vector<std::string> net_tcp;
     // Other AIs' directories, as WalledSeatConfig::sibling_homes: the builder keeps them out, and asks no one else.
     std::vector<std::string> sibling_homes;
+    // As WalledSeatConfig::written_dirs: where a link may be the AI's own. The builder asks no one else.
+    std::vector<std::string> written_dirs;
     // An AI's own shell command (WalledRunRequest::own_command).
     bool own_command = false;
     std::string stand_in_dir;
@@ -145,6 +147,8 @@ public:
     // The other AIs' directories the seat is kept out of, read from the engine's live state: engine loop only.
     // `wrap_seat_argv` may run on a worker and reads none of that state; it is given this list in the request.
     [[nodiscard]] virtual std::vector<std::string> sibling_homes_of(std::string_view /*seat_name*/) const { return {}; }
+    // Every directory the seat's own sessions write, from the same live state: engine loop only, as above.
+    [[nodiscard]] virtual std::vector<std::string> written_dirs_of(std::string_view /*seat_name*/) const { return {}; }
 
     // The broker's own wall (WalledRunMode::BrokerOwned). A builder that has none refuses, so the run fails closed.
     [[nodiscard]] virtual core::platform::Status wrap_broker_argv(const BrokerWallRequest& req,
@@ -165,6 +169,7 @@ struct WalledSeatConfig {
     std::vector<std::string> deny_write;
     std::vector<std::string> net_tcp{"443"};
     std::vector<std::string> sibling_homes;  // filled by the runner at submit (SeatWallBuilder::sibling_homes_of)
+    std::vector<std::string> written_dirs;   // likewise (SeatWallBuilder::written_dirs_of)
     // Every directory any session of this AI writes, this one's and its other tabs', account homes with them: where a
     // link may be the AI's own (WalledRunRequest::server_ro_roots). Grants nothing.
     std::vector<std::string> ai_writes;

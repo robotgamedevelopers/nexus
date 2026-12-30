@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -45,6 +46,8 @@ void edit(const fs::path& file, const std::string& from, const std::string& to) 
     write_fixture(file, text);
     fs::last_write_time(file, before + std::chrono::seconds(5));
 }
+
+bool composer_unsent(const window::DraftState& draft) { return window::composer::unsent(draft); }
 
 struct Rig {
     Scratch state{"nexus-session-life"};
@@ -162,6 +165,26 @@ struct Rig {
         type(text);
         press(kEnter);
         press(kEnter);
+    }
+    void put_file(const char* name) {
+        window::QuotedImageRef file;
+        file.path = name;
+        file.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+        desktop->shell().draft_for_session(desktop->window().shown_session()).quoted_images = {file};
+    }
+    // A message to the other AI whose file goes up until the link lets it: what it answers with.
+    std::uint64_t other_ai_uploads() {
+        desktop->link().hold_window_to_server(sync::kChannelBlob, true);
+        desktop->select(desktop->tab("beta"));
+        const auto beta = desktop->tab("beta").session_id;
+        put_file("other.txt");
+        send("for the other one");
+        desktop->select(desktop->tab("alpha"));
+        require(desktop->window().draft_upload_pending(beta), "the other AI's file goes up");
+        return beta;
+    }
+    bool given(const char* text) const {
+        return std::any_of(prompts.begin(), prompts.end(), [&](const auto& line) { return line.find(text) != std::string::npos; });
     }
     const window::DraftState& draft(std::uint64_t sid) const { return desktop->shell().draft_for_session(sid); }
     void act(const char* command, std::uint64_t sid, const std::string& text = {}) {
@@ -301,6 +324,40 @@ void closed_while_waiting(const char* root) {
     r.desktop->select(r.desktop->tab("alpha"));
     r.desktop->type_and_submit(r.desktop->tab("alpha"), "go on");
     require(r.desktop->pump_until([&] { return r.prompts.size() >= 2; }), "and comes once they have prompted");
+}
+
+// Command-W, and words entered before the server has heard of it: they are not the closed session's to lose, but held in the
+// prompt of the one the tab shows then, with why.
+void entered_behind_a_close(const char* root) {
+    for (const bool with_file : {false, true}) {
+        Rig r(root);
+        r.answer = true;
+        const auto first = r.shown();
+        const auto second = r.another();
+        r.desktop->pump();
+        if (with_file) r.desktop->link().set_outage(true);
+        require(r.shown() == second, "the second is in view");
+        const auto given = r.prompts.size();
+        r.press('w', kCommand);
+        require(!r.desktop->shell().archive_question_open() && r.shown() == second, "nothing asked, and still in view");
+        if (with_file) {
+            window::QuotedImageRef notes;
+            notes.path = "notes.txt";
+            notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+            r.desktop->shell().draft_for_session(second).quoted_images = {notes};
+        }
+        r.send("one more thing");
+        if (with_file) {
+            r.desktop->link().set_outage(false);
+            r.desktop->window_sync()->on_link_reconnected();
+        }
+        require(r.desktop->pump_until([&] { return !r.is_open(second) && r.shown() == first; }, 400), "it is closed");
+        require(r.desktop->pump_until([&] { return r.draft(first).held_text == "one more thing"; }, 400), "the words are held in the one in view");
+        require(r.draft(first).quoted_images.size() == (with_file ? 1u : 0u), "and the file");
+        require(!r.desktop->shell().problem_lines().of(first).empty(), "with why");
+        r.desktop->pump(20);
+        require(r.prompts.size() == given && !composer_unsent(r.draft(second)), "nothing was given, and they are in one place");
+    }
 }
 
 // The AI's last session: a fresh one is there, and the AI is stopped until the person prompts it.
@@ -445,6 +502,231 @@ void pressed_before_it_is_made(const char* root) {
     r.desktop->pump();
     require(r.shown() == old && r.draft(old).held_text == "for later" && r.draft(old).text == "kept here", "held where the person is");
     require(r.snap(r.open_sessions().front()).queue.empty(), "and not sent");
+}
+
+// A stop on the page of a session on its way takes back what was entered there before it, or a message whose file takes longer
+// than the stop would go after it, and end it.
+void stopped_before_it_is_made(const char* root) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.press('n', kCommand);
+    window::QuotedImageRef notes;
+    notes.path = "notes.txt";
+    notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+    r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    r.send("do not start");
+    require(r.draft(r.shown()).held_text.empty() && r.draft(r.shown()).quoted_images.empty(), "it is on its way");
+    r.press(kEscape, kCommand);
+    require(r.draft(r.shown()).held_text == "do not start" && r.draft(r.shown()).quoted_images.size() == 1, "taken back, in sight");
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto made = r.shown();
+    require(made != old && r.desktop->pump_until([&] { return r.server->bus().stopped("alpha"); }), "the AI is stopped");
+    for (int i = 0; i < 40; ++i) {
+        r.desktop->pump(4);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto has = std::count_if(r.prompts.begin(), r.prompts.end(), [](const auto& line) { return line.find("do not start") != std::string::npos; });
+    require(has == 0 && r.server->bus().stopped("alpha"), "and stays so: nothing goes after the stop");
+    require(r.draft(made).held_text == "do not start" && r.draft(made).quoted_images.size() == 1, "the message is in its prompt");
+}
+
+// A command typed on the page while another conversation's file goes up waits for it, and is not lost behind a message with a
+// file and a line entered there after it: all go to the session, in the order pressed.
+void commands_that_wait_on_its_page(const char* root) {
+    Rig r(root);
+    r.answer = true;
+    const auto old = r.shown();
+    const auto put_file = [&] {
+        window::QuotedImageRef notes;
+        notes.path = "notes.txt";
+        notes.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'n'});
+        r.desktop->shell().draft_for_session(r.shown()).quoted_images = {notes};
+    };
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    put_file();
+    r.send("for the old one");
+    require(r.desktop->window().draft_upload_pending(old), "its file goes up");
+    r.press('n', kCommand);
+    r.type("/goal win the match");
+    r.press(kEnter);
+    require(r.desktop->window().sending_bubbles(r.shown()).size() == 1, "in sight, on its way");
+    require(r.desktop->pump_until([&] { return !r.desktop->window().draft_upload_pending(old); }, 400), "it is up, and nothing is made yet");
+    put_file();
+    r.send("with a file");
+    r.send("and a line");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto at = [&](const char* text) {
+        const auto found = std::find_if(r.prompts.begin(), r.prompts.end(), [&](const auto& line) { return line.find(text) != std::string::npos; });
+        return found - r.prompts.begin();
+    };
+    const auto all = [&] { return static_cast<std::ptrdiff_t>(r.prompts.size()); };
+    require(r.desktop->pump_until([&] { return at("and a line") < all() && at("with a file") < all(); }, 400), "the message and the line have gone");
+    r.desktop->pump(20);
+    require(at("/goal win the match") < all(), "and so has the command");
+    require(at("/goal win the match") < at("with a file") && at("with a file") < at("and a line"), "in the order pressed");
+
+    // Two commands, and a stop between: what was entered before the stop is in the prompt again, with its file, and what came
+    // after it goes.
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    put_file();
+    r.send("one more for this one");
+    r.press('n', kCommand);
+    put_file();
+    r.type("/goal stopped one");
+    r.press(kEnter);
+    r.type("/goal stopped two");
+    r.press(kEnter);
+    r.type("/stop");
+    r.press(kEnter);
+    const auto& back = r.draft(r.shown());
+    require(back.held_text == "/goal stopped one\n\n/goal stopped two" && back.text.empty() && back.quoted_images.size() == 1, "both are back, with the file");
+    r.press('w', kCommand);
+    require(r.draft(r.shown()).held_text == "/goal stopped one\n\n/goal stopped two", "and with the page closed, the stop is no words");
+    r.desktop->shell().draft_for_session(r.shown()) = {};
+    r.press('n', kCommand);
+    r.type("/goal first");
+    r.press(kEnter);
+    r.type("/goal second");
+    r.press(kEnter);
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return at("/goal first") < all() && at("/goal second") < all(); }, 400), "two goals go");
+    require(at("/goal first") < at("/goal second"), "the earlier one first");
+    require(at("stopped one") == all() && at("stopped two") == all(), "and nothing that was stopped");
+    r.desktop->pump(20);
+    const auto open = r.open_sessions().size();
+
+    // A message with a file there, and before the session comes one with a file to another AI, whose file is still going up
+    // when it does: it waits, and the line behind it.
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    put_file();
+    r.send("second with a file");
+    r.send("second line");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, true);
+    r.desktop->select(r.desktop->tab("beta"));
+    const auto beta = r.desktop->tab("beta").session_id;
+    window::QuotedImageRef other;
+    other.path = "other.txt";
+    other.file_bytes = std::make_shared<const std::vector<std::uint8_t>>(5, std::uint8_t{'o'});
+    r.desktop->shell().draft_for_session(beta).quoted_images = {other};
+    r.send("for the other one");
+    r.desktop->select(r.desktop->tab("alpha"));
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(open + 1); }), "it is made while that file goes up");
+    require(r.desktop->window().draft_upload_pending(beta), "it is still going up");
+    require(at("second with a file") == all() && at("second line") == all(), "both wait for it");
+    require(r.draft(r.shown()).held_text.empty(), "on their way, not held");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return at("second line") < all(); }, 400), "they go");
+    require(at("second with a file") < at("second line"), "in the order pressed too");
+}
+
+// A stop typed on that page goes as soon as the session is there, though another AI's file is still going up, which what is
+// entered after it waits for (v1.0.80 src/frame_host.cpp stop and stopAll).
+void a_stop_there_waits_for_no_file(const char* root, const char* stop) {
+    Rig r(root);
+    r.answer = true;
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    const auto beta = r.other_ai_uploads();
+    r.type(stop);
+    r.press(kEnter);
+    r.type("/goal after the stop");
+    r.press(kEnter);
+    r.type("still typed");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha"); }), "the AI is stopped while the file goes up");
+    r.desktop->pump(20);
+    require(r.desktop->window().draft_upload_pending(beta) && !r.given("after the stop"), "and what came after it waits");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return r.given("after the stop"); }, 400), "until the file is up");
+    require(r.draft(r.shown()).text == "still typed" && r.draft(r.shown()).held_text.empty(), "the prompt is as it was");
+}
+
+// The same once the session is there: what waits for the other AI's file is in the prompt again at a stop, held, its own file
+// with it, and never goes; what is typed stays.
+void a_stop_gives_back_what_waits(const char* root, bool typed) {
+    Rig r(root);
+    r.answer = true;
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    r.put_file("notes.txt");
+    r.type("/goal with a file");
+    r.press(kEnter);
+    r.type("/goal without");
+    r.press(kEnter);
+    r.send("and a line");
+    const auto beta = r.other_ai_uploads();
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.shows_the_newest_of(2); }), "it is made");
+    const auto made = r.shown();
+    require(r.desktop->window().sending_bubbles(made).size() == 3 && r.draft(made).held_text.empty(), "all three wait");
+    r.type(typed ? "/stop" : "still typed");
+    if (typed) r.press(kEnter);
+    else r.press(kEscape, kCommand);
+    const auto back = [&] {
+        const auto& d = r.draft(made);
+        return d.held_text == "/goal with a file\n\n/goal without\n\nand a line" && d.quoted_images.size() == 1 &&
+               d.quoted_images[0].path == "notes.txt" && d.text == (typed ? "" : "still typed");
+    };
+    require(back() && r.desktop->window().sending_bubbles(made).empty(), "they are back, in the order pressed, with the file");
+    require(r.desktop->shell().problem_lines().of(made).empty(), "and no command was cancelled");
+    r.desktop->link().hold_window_to_server(sync::kChannelBlob, false);
+    require(r.desktop->pump_until([&] { return r.server->bus().stopped("alpha") && r.snap(beta).queue.size() == 1; }, 400), "the AI is stopped, and the other has its message");
+    r.desktop->pump(20);
+    require(back() && r.server->bus().stopped("alpha"), "and stays so");
+    require(!r.given("with a file") && !r.given("/goal without") && !r.given("and a line"), "nothing that was stopped goes");
+}
+
+// Two stops on that page, or a stop and the page closed: what the first gave back stands before what came back after it, and
+// both before what is held or typed since.
+void stopped_twice_before_it_is_made(const char* root, bool closed) {
+    Rig r(root);
+    const auto old = r.shown();
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, true);
+    r.press('n', kCommand);
+    r.put_file("first.txt");
+    r.type("/goal first");
+    r.press(kEnter);
+    r.press(kEscape, kCommand);
+    require(r.draft(r.shown()).held_text == "/goal first", "the first is back");
+    r.type("/goal second");
+    r.press(kEnter);
+    r.type("held since");
+    r.press(kEnter);
+    r.type("still typed");
+    if (closed) r.press('w', kCommand);
+    else r.press(kEscape, kCommand);
+    require((r.shown() == old) == closed, "the page is closed, or in view");
+    const auto in_order = [&] {
+        const auto& d = r.draft(r.shown());
+        return d.held_text == "/goal first\n\n/goal second\n\nheld since" && d.text == "still typed" && d.quoted_images.size() == 1;
+    };
+    require(in_order(), "in the order pressed");
+    r.desktop->link().hold_window_to_server(sync::kChannelCmd, false);
+    require(r.desktop->pump_until([&] { return r.desktop->window_sync()->pending_command_count() == 0 && (closed || r.shows_the_newest_of(2)); }), "it is made");
+    r.desktop->pump(20);
+    require(in_order() && !r.given("/goal first") && !r.given("/goal second"), "and still, with nothing sent");
+}
+
+// A new session asked for and closed before it came starts nothing: the AI the person stopped stays so.
+void closed_before_it_is_made(const char* root) {
+    Rig r(root);
+    r.answer = true;
+    const auto old = r.shown();
+    r.act(sync::kCmdSessionStop, old);
+    require(r.server->bus().stopped("alpha"), "stopped");
+    const auto given = r.prompts.size();
+    r.press('n', kCommand);
+    r.press('w', kCommand);
+    require(r.shown() == old, "its page is gone");
+    require(r.desktop->pump_until([&] {
+                return sync::read_replicated_archived_sessions(*r.desktop->window_sync(), "alpha").size() == 1;
+            }), "what came is archived");
+    r.desktop->pump(20);
+    require(r.server->bus().stopped("alpha") && r.prompts.size() == given, "and the AI is stopped still, given nothing");
 }
 
 // The same from the pick of an archived session on, until it is open again (v1.0.80 src/sync/mirror.h awaitLoadShown).
@@ -797,12 +1079,22 @@ int main(int argc, char** argv) {
         closed_and_loaded(argv[1]);
         closed_from_elsewhere(argv[1]);
         closed_while_waiting(argv[1]);
+        entered_behind_a_close(argv[1]);
         the_last_one(argv[1]);
         another_account(argv[1]);
         a_goal(argv[1]);
         a_new_session(argv[1]);
         an_account_billed_by_use(argv[1]);
         pressed_before_it_is_made(argv[1]);
+        stopped_before_it_is_made(argv[1]);
+        closed_before_it_is_made(argv[1]);
+        commands_that_wait_on_its_page(argv[1]);
+        stopped_twice_before_it_is_made(argv[1], false);
+        stopped_twice_before_it_is_made(argv[1], true);
+        a_stop_gives_back_what_waits(argv[1], true);
+        a_stop_gives_back_what_waits(argv[1], false);
+        a_stop_there_waits_for_no_file(argv[1], "/stop");
+        a_stop_there_waits_for_no_file(argv[1], "/stop all");
         pressed_while_it_loads(argv[1]);
         restarted_while_it_loads(argv[1]);
         where_it_works(argv[1], false);

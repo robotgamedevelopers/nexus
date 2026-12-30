@@ -236,14 +236,14 @@ struct Rig {
         return std::atoi(std::string(got.refresh_token.view_utf8()).c_str() + std::string("made-up-refresh-token-number-").size());
     }
     engine::RenewalPhase stored_phase() { return stored().phase; }
-    engine::ClaudeSignIn stored() {
+    engine::ClaudeSignIn stored(const std::string& account = "WORK") {
         vault::VaultStore store((base / "vault").string());
         vault::PqIdentity id;
         vault::SecretBytes rec;
         engine::ClaudeSignIn got;
         std::string why;
         CHECK(store.load(false).ok() && store.load_local_identity("server", id).ok());
-        CHECK(store.unwrap_secret({}, "server", "ACCT_WORK_VERIFIED_CLAUDE_JSON", id, rec).ok());
+        CHECK(store.unwrap_secret({}, "server", "ACCT_" + account + "_VERIFIED_CLAUDE_JSON", id, rec).ok());
         CHECK_MSG(engine::read_claude_sign_in(rec, got, why), why);
         return got;
     }
@@ -626,6 +626,31 @@ void a_switch_to_an_idle_account_renews_it() {
     CHECK(r.look() == 0);
     CHECK((r.shown() == std::vector<std::string>{kCard}));
     CHECK(r.looked.size() == 1);
+}
+
+// The person chooses another account in the middle of a turn: no conversation runs on it yet, and its login is renewed
+// all the same.
+void an_account_chosen_during_a_turn_is_renewed() {
+    std::string spare = record_of(7, kStart);
+    const std::string whose = "person@example.test";
+    spare.replace(spare.find(whose), whose.size(), "spare@example.test");
+    Rig r(true, record_of(1, kStart + 24 * kHour), "Person@Example.test", spare);
+    r.wire->provider.live = {7};
+    r.eng->close();
+    r.put("nexus-config/driver-launch.json",
+          "{\"version\":1,\"binaries\":{\"claude\":\"" + (r.base / "bin/claude").generic_string() + "\"}}");
+    r.open();
+    CHECK(r.person("hello").is_ok());
+    CHECK(r.snap().open_turn != 0);
+    r.clock.now += 24 * kHour;
+    drv::DriverSessionManager::AccountChange change;
+    change.next = {"spare", drv::Harness::Claude, (r.base / "bin/claude").string(), r.snap().config.account_home, {}, {}, false, false};
+    CHECK(r.eng->drivers().set_account("7", change, r.clock.now).is_ok());
+    CHECK(r.snap().config.account == "work" && r.snap().shown_account() == "spare");
+    r.eng->account_chosen("7");
+    (void)r.look();
+    CHECK(r.wire->provider.requests == 1 && r.wire->provider.last_body.find(refresh_of(7)) != std::string::npos);
+    CHECK(r.stored("SPARE").refresh_token.view_utf8() == refresh_of(r.wire->provider.minted) && r.grant() == 1);
 }
 
 // Two looks and a prompt while the renewal is out: one renewal, one lookup, each /usage answered, and the prompt goes.
@@ -1122,6 +1147,7 @@ int main() {
     usage_of_an_idle_account_is_renewed_and_shown();
     a_card_shows_at_once_and_is_written_again();
     a_switch_to_an_idle_account_renews_it();
+    an_account_chosen_during_a_turn_is_renewed();
     looks_and_a_prompt_share_one_renewal();
     a_look_that_fails_draws_nothing();
     a_look_signs_nobody_out();

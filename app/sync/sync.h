@@ -391,7 +391,8 @@ public:
     [[nodiscard]] Status restore_handover(store::ByteSpan data);
 
     bool has_client(const std::string& client_id) const;
-    // The windows with a live link, each with the version it told since its hello ("": it told none). None: "none connected".
+    // The windows with a live link, by their public names (ServerOptions::public_name), each with the version it told since
+    // its hello ("": it told none). None: "none connected".
     struct ConnectedClient {
         std::string id, app_version;
     };

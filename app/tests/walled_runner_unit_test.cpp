@@ -18,6 +18,7 @@
 
 #if !defined(_WIN32)
 #include <fcntl.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -70,6 +71,13 @@ public:
     std::vector<std::string> sibling_homes_of(std::string_view) const override {
         ++sibling_asks;
         return siblings;
+    }
+
+    std::vector<std::string> written;
+    mutable int written_asks = 0;
+    std::vector<std::string> written_dirs_of(std::string_view) const override {
+        ++written_asks;
+        return written;
     }
 
     Status wrap_seat_argv(const SeatWallRequest& req,
@@ -279,7 +287,16 @@ void test_seat_workspace_confinement_and_modes() {
         CHECK_TRUE(st.ok());
         CHECK_TRUE(wall_builder.calls == 1);  // checked at submit, its plan released at once
         CHECK_TRUE(wall_builder.last_req.seat_name == "emma");
+#if !defined(_WIN32)
+        // Runs start on many workers at once: none of them writes the one answer getpwuid gives a whole process.
+        const uid_t another = ::geteuid() == 0 ? 1 : 0;
+        const struct passwd* asked = ::getpwuid(another);
+        CHECK_TRUE(asked != nullptr && asked->pw_uid == another);
+#endif
         CHECK_TRUE(coord.run_next_manual_work());
+#if !defined(_WIN32)
+        CHECK_TRUE(asked != nullptr && asked->pw_uid == another);
+#endif
         CHECK_TRUE(wall_builder.calls == 2);  // built again when the run started
         CHECK_TRUE(coord.drain_completions() == 1);
         CHECK_TRUE(got.has_value() && got->ok && got->stdout_text == "hello walled\n");
@@ -1135,6 +1152,7 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
     std::uint64_t now = 10000;
     FakeSeatWallBuilder wall_builder;
     wall_builder.siblings = {"/srv/state/work/rowan"};
+    wall_builder.written = {"/srv/state/work/emma"};
     int lookups = 0;
     WalledRunnerConfig cfg;
     cfg.state_dir = (tmp.path / "state").string();
@@ -1212,12 +1230,16 @@ void test_queued_run_takes_deadline_plan_and_secrets_at_start() {
         // directories is asked for again, and the plan is built from what submit read on the loop.
         const int lookups_before_start = lookups;
         const int sibling_asks_before_start = wall_builder.sibling_asks;
+        const int written_asks_before_start = wall_builder.written_asks;
         wall_builder.siblings = {"/changed/since"};
+        wall_builder.written = {"/changed/since"};
         CHECK_TRUE(coord.run_next_manual_work());  // b's work: plan, secrets and deadline taken now
         CHECK_TRUE(wall_builder.calls == builds_before_start + 1);
         CHECK_TRUE(lookups == lookups_before_start);
         CHECK_TRUE(wall_builder.sibling_asks == sibling_asks_before_start);
         CHECK_TRUE(wall_builder.last_req.sibling_homes == std::vector<std::string>{"/srv/state/work/rowan"});
+        CHECK_TRUE(wall_builder.written_asks == written_asks_before_start);
+        CHECK_TRUE(wall_builder.last_req.written_dirs == std::vector<std::string>{"/srv/state/work/emma"});
         CHECK_TRUE(fetches == 1);
         CHECK_TRUE(backend->last_deadline_ms == 52000);
         CHECK_TRUE(backend->last_injected_secret_Snapshot["GH_TOKEN"] == tok);

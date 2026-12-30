@@ -220,6 +220,10 @@ void test_the_replies_say_what_the_machine_found() {
                     "for it with nexus_ssh action wait, host hetzner2, job " + J + " (timeoutSeconds 0 only looks; any "
                     "length, no upper limit). Nothing was stopped.");
     CHECK(!has(r.text, "did not finish"));
+    // Its connection ended after the machine had said so: it runs there all the same.
+    const std::string running = r.text;
+    r = job_reply("hetzner2", J, 120, 255, "nexus-job-started " + J + "\nclient_loop: send disconnect: Broken pipe\n");
+    CHECK(!r.is_error && r.said == "running" && r.text == running);
     // Killed: the wrapper ended before it wrote an exit code.
     r = job_reply("bench", J, 0, 0, "nexus-job-exit " + J + " killed 5\nhello");
     CHECK(r.is_error && r.said == "exit killed");

@@ -450,6 +450,20 @@ void test_ssh_owner_domains_pq_flags_and_auto_ledger() {
         is_err);
     CHECK(!is_err && w_ok == "Exit 0\ndone\n");
     CHECK(srv.ledger().list("emma").empty());
+    {   // One whose connection ended (ssh's 255) after the machine said it started is declared as well.
+        runner.next_output.exit_code = 255;
+        runner.next_output.stdout_text = "nexus-job-started 00000000000000aa\n";
+        const std::string cut = extract_text(
+            call_tool_json(srv, emma_mixed, 21, "nexus_ssh", R"({"action":"run","host":"vision","command":"make all"})"), is_err);
+        CHECK(!is_err && cut.find("Running on vision as job 00000000000000aa") != std::string::npos);
+        CHECK(srv.ledger().list("emma").size() == 1);
+        runner.next_output.exit_code = 0;
+        runner.next_output.stdout_text = "nexus-job-exit 00000000000000aa 0 5\ndone\n";
+        (void)extract_text(
+            call_tool_json(srv, emma_mixed, 22, "nexus_ssh", R"({"action":"wait","host":"vision","job":"00000000000000aa"})"),
+            is_err);
+        CHECK(!is_err && srv.ledger().list("emma").empty());
+    }
 
     // 2. patrick AI in mas-bandwidth STILL only gets ID_MUSE (never _MAS) and cannot hit mas host.
     CallerContext patrick_ai{"muse", "patrick", "mas-bandwidth", false, "s-pat", false, {}, {}, ""};
