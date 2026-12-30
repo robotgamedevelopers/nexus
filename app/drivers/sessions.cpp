@@ -960,6 +960,7 @@ struct DriverContinuation {
     Recovery recovery;
     std::uint64_t stop_deadline_next_turn;
     std::uint64_t stop_deadline_ms;
+    bool end_after_stop;
     std::string unsent_prompt;
     std::string unsent_peer_text;
     std::shared_ptr<ToolNote> tool_note;
@@ -1008,6 +1009,7 @@ struct DriverContinuation {
           pid(process_id), next_req_id(rt.next_req_id), next_steer_id(rt.next_steer_id),
           discard_steers_for_turn(rt.discard_steers_for_turn), recovery(rt.recovery),
           stop_deadline_next_turn(rt.stop_deadline_next_turn), stop_deadline_ms(rt.stop_deadline_ms),
+          end_after_stop(rt.end_after_stop),
           unsent_prompt(rt.unsent_prompt), unsent_peer_text(rt.unsent_peer_text),
           tool_note(rt.tool_note), finished_since_start(rt.finished_since_start),
           unsent_peer_give(rt.unsent_peer_give), unsent_peer_replay_order(rt.unsent_peer_replay_order),
@@ -1066,6 +1068,7 @@ struct DriverContinuation {
         rt.recovery = recovery;
         rt.stop_deadline_next_turn = stop_deadline_next_turn;
         rt.stop_deadline_ms = stop_deadline_ms;
+        rt.end_after_stop = end_after_stop;
         rt.adapter = std::move(adapter);
         rt.turn_redactor = std::move(redactor);
         rt.notice_cuts = std::move(cuts);

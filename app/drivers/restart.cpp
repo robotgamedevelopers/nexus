@@ -69,8 +69,9 @@ bool DriverSessionManager::account_driver_ends(const Runtime& rt) const {
 
 void DriverSessionManager::kill_old_drivers(const std::string& session_id) {
     for (auto& row : reaping_) {
-        // One left for another account has its own seconds: it may be storing the login it renewed.
-        if (row.session_id == session_id && row.left_account.empty()) (void)row.proc->terminate(true);
+        // One left for another account has its own seconds: it may be storing the login it renewed. So has one whose input was
+        // closed: it may be writing the conversation the next one goes on in (v1 Supervisor::endQuietly waits it out).
+        if (row.session_id == session_id && row.left_account.empty() && !row.ending) (void)row.proc->terminate(true);
     }
 }
 
