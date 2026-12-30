@@ -382,12 +382,12 @@ def copy_tree(src, dst, leave=nothing, left=None, only=None, modes=True, what="c
             batch = files[i:i + 200]
             to = os.path.join(dst, at)
             p = subprocess.run(cp + [os.path.join(src, at, n) for n in batch] + [to + "/"], stderr=subprocess.PIPE, text=True)
-            if p.returncode:  # one that went away meanwhile is not there; anything else is a fault
+            if p.returncode:  # one that went away meanwhile is not there; of the others none is taken for whole: each once more
                 for n in batch:
-                    if there(os.path.join(src, at, n)) and not there(os.path.join(to, n)):
-                        q = subprocess.run(cp + [os.path.join(src, at, n), to + "/"], stderr=subprocess.PIPE, text=True)
-                        if q.returncode and there(os.path.join(src, at, n)):
-                            raise Stop("the copy failed: " + q.stderr.strip()[:400])
+                    gone(os.path.join(to, n))
+                    q = subprocess.run(cp + [os.path.join(src, at, n), to + "/"], stderr=subprocess.PIPE, text=True)
+                    if q.returncode and there(os.path.join(src, at, n)):
+                        raise Stop("the copy of %s failed: %s" % (os.path.join(src, at, n), q.stderr.strip()[:400] or "exit %d, and it said nothing" % q.returncode))
             prog.more(len(batch), at or ".")
     for rel, st in entries(src, lambda r, d: leave(r, d) if only is None or only(r.split("/")[0]) else OTHER_PART, left):
         at, n = os.path.split(rel)
@@ -562,11 +562,7 @@ class Run:
         name_it(self.lock, "nexus-switch")
         self.shared = only_one(self.work, "nexus-switch")
         self.at = os.path.join(self.work, "state.json")
-        try:
-            self.s = json.load(open(self.at)) if there(self.at) else {"done": {}, "seconds": {}}
-        except ValueError as e:
-            raise Stop("%s, where this notes how far it is, does not read (%s). If no nexus runs now, SWITCH-STEPS.md, G, is the way back "
-                       "by hand" % (self.at, e))
+        self.s = self.notes()
         if given is not None:
             now = {k: os.path.realpath(given[k]) for k in ("v1", "home", "client", "to", "bin")}
             if self.s.get("dirs", now) != now:
@@ -583,10 +579,33 @@ class Run:
         self.profile = self.push_guard = None
         self.app = self.installed = None
         self.ways = {}
+        self.unknown = False  # whether v1 is as it was could not be compared
         self.missing_at = None  # where a rehearsal's list is kept, since its own directory goes
         Run.now = self
         if given is not None:
             self.save()
+
+    def notes(self):
+        """How far this is. Written twice: where the first is gone or does not read, the second is taken, and said."""
+        why = []
+        for at in (self.at, self.at + ".2"):
+            try:
+                with open(at) as f:
+                    s = json.load(f)
+                if isinstance(s, dict) and isinstance(s.get("done"), dict):
+                    if why:
+                        say("  %s: taken from the second copy of these notes, %s" % ("; ".join(why), at))
+                    return s
+                why.append("%s holds no notes" % at)
+            except FileNotFoundError:
+                why.append("%s is not there" % at)
+            except (OSError, ValueError) as e:
+                why.append("%s does not read (%s)" % (at, e))
+        # Neither: a beginning, or notes that are lost. What a switch leaves in WORK tells the two apart.
+        if any(there(os.path.join(self.work, n)) for n in ("backup", "aside", "state.json", "state.json.2", "import.txt")):
+            raise Stop("where this notes how far it is does not read: %s. Nothing was changed. It cannot tell what is done, so SWITCH-STEPS.md, G, is "
+                       "the way back by hand; v1's backup is %s" % ("; ".join(why), os.path.join(self.work, "backup/v1")))
+        return {"done": {}, "seconds": {}}
 
     def program(self, name):
         """One of the build's, or the copy `go` keeps in WORK: the way back must not need the build's directory."""
@@ -631,6 +650,7 @@ class Run:
 
     def save(self):
         write_json(self.at, self.s)
+        write_json(self.at + ".2", self.s)
 
     def path(self, *p):
         return os.path.join(self.work, *p)
@@ -1209,8 +1229,9 @@ class Run:
 
     def backup(self):
         if "backup" in self.s and is_dir(self.path("backup")):
-            if not any(self.changed(quick=True).values()):
-                say("  there already, and v1 is as it was")
+            now = self.changed(quick=True)
+            if now.get("v1") == [] and not any(c is None or c for c in now.values()):
+                say("  there already, and v1 is as it was: %d entries compared" % self.compared["v1"])
                 return
         for later in STEPS[STEPS.index("backup"):]:
             self.s["done"].pop(later, None)
@@ -1244,16 +1265,39 @@ class Run:
                 say("    left where they are: " + reasons(left))
         self.s["backup"], self.s["build"] = total, self.build()
 
+    def recorded(self, name):
+        """What was written down of v1 at the backup, or None: it is not there, does not read, or is empty."""
+        try:
+            with open(self.path(name)) as f:
+                got = json.load(f)
+            return got if isinstance(got, dict) else None
+        except (FileNotFoundError, ValueError):
+            return None
+        except OSError as e:
+            raise not_looked(self.path(name), e)
+
     def changed(self, quick=False):
-        """{what: the entries that are not as they were at the backup}. A stamp that differs is looked at by its bytes."""
-        out = {}
+        """{what: the entries that are not as they were at the backup, or None: it could not be compared}, of all that was backed up. How many
+        were compared is in self.compared. A stamp that differs, or is not there, is looked at by its bytes; the stamps are a shortcut and
+        no more. Of v1 nothing compared is no answer."""
+        out, self.compared = {}, {}
         for n, src in self.sources().items():
-            if there(self.path("stamps." + n)):
-                out[n] = differ(json.load(open(self.path("stamps." + n))), stamps(src, self.leaves(n)))
-                if out[n] and not quick:
-                    # By what is in it: a time alone is no change, nor what the Finder leaves.
-                    plain = lambda m: {k: v[:3] + v[4:] if v[0] == "file" else v for k, v in m.items() if os.path.basename(k) != ".DS_Store"}
-                    out[n] = differ(plain(json.load(open(self.path("manifest." + n)))), plain(manifest(src, self.leaves(n))))
+            then, was = self.recorded("manifest." + n), self.recorded("stamps." + n)
+            if then is None:
+                if there(self.path("backup", n)) or (n == "v1" and "backup" in self.s):
+                    out[n] = None
+                continue
+            if n == "v1" and not then:
+                out[n] = None
+                continue
+            self.compared[n] = len(then)
+            if was is not None and set(was) >= {k for k, v in then.items()}:
+                out[n] = differ(was, stamps(src, self.leaves(n)))
+                if not out[n] or quick:
+                    continue
+            # By what is in it: a time alone is no change, nor what the Finder leaves.
+            plain = lambda m: {k: v for k, v in timeless(m).items() if os.path.basename(k) != ".DS_Store"}
+            out[n] = differ(plain(then), plain(manifest(src, self.leaves(n)))) if is_dir(src) else ["all of it: %s is not there" % src]
         return out
 
     def take_back_memories(self):
@@ -1855,7 +1899,9 @@ class Run:
     def start_v1_by(self, command):
         r = self.command(command)
         if r.returncode:
-            raise Stop("--start-v1 exited %d: v1 is as it was, and `back` with it can be typed again" % r.returncode)
+            raise Stop("--start-v1 exited %d: v1 does not run, and `back` with it can be typed again" % r.returncode)
+        if locked(self.v1 + "/store"):  # it may take a while: until it is seen, a later `back` starts it
+            self.s.pop("v1_due", None)
         self.s.pop("v1_ended", None)
         self.save()
 
@@ -1870,6 +1916,7 @@ class Run:
             raise Stop("v1's server did not start in 60 s: %s/server.log says why" % self.v1)
         say("  v1's server runs")
         self.s.pop("v1_ended", None)
+        self.s.pop("v1_due", None)
         self.save()
         if self.s.get("installed") or self.installed:
             for _ in range(3):
@@ -1892,6 +1939,7 @@ class Run:
             say("  not started: no --start-v2")
             return
         self.s["v2_ran"] = True
+        self.s.pop("v1_due", None)
         self.save()  # before the command: if this run is cut, nothing takes v2's state from under it
         env = self.as_finder() if self.app and not given else None
         try:
@@ -2031,7 +2079,11 @@ class Run:
         if not self.s.get("lifted"):
             # What the person has beside v1, his window's settings and his secrets, he may change meanwhile.
             own = [p + "/" for p in self.moved_memories().values()]  # what v2's first open put into an AI's home
-            since = [n for n in self.changed().get("v1", ()) if not any((os.path.join(self.v1, n) + "/").startswith(p) for p in own)]
+            now = self.changed().get("v1")
+            if now is None:
+                raise Stop("whether v1 is as it was at the switch could not be compared: what was written down of it (%s) is not there or does not "
+                           "read. v2 stays held: `back`, then `go`" % self.path("manifest.v1"))
+            since = [n for n in now if not any((os.path.join(self.v1, n) + "/").startswith(p) for p in own)]
             # What v1's server keeps and its AIs' logins: changed there, v1 has run, and that is nothing to do without.
             ran = [n for n in since if n.split("/")[0] in ("store", "accounts")]
             # changed() leaves out the vendors' homes, for their size; the logins in them are looked at one by one.
@@ -2187,8 +2239,10 @@ class Run:
 
     def restore(self, n):
         """The backup of `n` in its place; what was there is kept in WORK/aside. What is not in the backup (v1's builds, and the vendors'
-        homes when `go` did not come so far) comes back as it is. Each step is recorded before the next, and a cut one is gone on with."""
+        homes when `go` did not come so far) comes back as it is. It is made beside its place, and what is noted as done was compared; a
+        run that was cut, or stopped, is gone on with by the next, which makes anew what is not whole."""
         src, going = self.sources()[n], self.s.setdefault("restoring", {})
+        backup, new = self.path("backup", n), src + ".restored"
         if n not in going:
             os.makedirs(self.path("aside"), exist_ok=True)
             at, more = "restored-%d-%s" % (time.time(), n), 1
@@ -2196,44 +2250,62 @@ class Run:
                 more += 1
             going[n] = {"old": self.path("aside", at if more == 1 else "%s-%d" % (at, more)), "copied": False}
             self.save()
-        old = going[n]["old"]
+        note = going[n]
+        old, then = note["old"], self.recorded("manifest." + n)
+        if not then:
+            raise Stop("what was written down of the backup (%s) is not there any more: what was v1's directory is %s, whole" % (self.path("manifest." + n), old))
         if not there(old):
             os.rename(src, old)
-        if not going[n]["copied"]:
-            self.put_aside(src, "a restore that was cut")
-            copy_tree(self.path("backup", n), src, self.leaves(n), what="the backup of " + n)
-            going[n]["copied"] = True
-            self.save()
-        left = {}
-        for _ in entries(old, self.leaves(n), left):
-            pass
-        for name in LATER if n == "v1" else ():  # saved once v2 was up: as they were at the switch, when that was reached
-            saved, to = self.path("backup", n, name), os.path.join(src, name)
-            if not is_dir(saved):
-                continue
-            left.pop(name, None)
-            if name in going[n].setdefault("later", []):  # copied, compared and in its place, by a run that was cut since
-                continue
-            if there(to) and same_whole(saved, to, True):
-                self.put_aside(to, "a copy that is not whole")
-            if not there(to):
-                if there(to + ".new"):
-                    shutil.rmtree(to + ".new")
-                clone_whole(saved, to + ".new")
-                short = same_whole(saved, to + ".new", True)
+        # The last rename was made, and only its note is missing: the copy is in its place and not beside it.
+        placed = note["copied"] and note.get("filled") and there(src) and not there(new)
+        if not placed:
+            if there(src):
+                self.put_aside(src, "what stood in v1's place meanwhile")
+            if note["copied"] and not there(new):
+                note["copied"] = False
+            if not note["copied"]:
+                self.put_aside(new, "a restore that was cut")
+                note.pop("later", None)
+                try:
+                    copy_tree(backup, new, self.leaves(n), what="the backup of " + n)
+                    short = differ(timeless(then), timeless(manifest(new, self.leaves(n))))
+                except Stop as e:
+                    short = [str(e)]
                 if short:
-                    raise Stop("%s did not come back whole from the backup, %s: %s. `back --restore` again; what was there is in %s" % (
-                        name, saved, ", ".join(short), old))
-                os.rename(to + ".new", to)
-            going[n]["later"].append(name)
+                    raise Stop("the copy of the backup is not whole: %s. The backup is untouched, and what was v1's directory is %s. Type the same "
+                               "again: it is copied anew" % (", ".join(short[:5]), old))
+                note["copied"] = True
+                self.save()
+            for name in LATER if n == "v1" else ():  # saved once v2 was up: as they were at the switch, when that was reached
+                saved, to = os.path.join(backup, name), os.path.join(new, name)
+                if not is_dir(saved) or name in note.setdefault("later", []):  # noted: copied, compared and in its place
+                    continue
+                if there(to) and same_whole(saved, to, True):
+                    self.put_aside(to, "a copy that is not whole")
+                if not there(to):
+                    if there(to + ".new"):
+                        shutil.rmtree(to + ".new")
+                    clone_whole(saved, to + ".new")
+                    short = same_whole(saved, to + ".new", True)
+                    if short:
+                        raise Stop("%s did not come back whole from the backup, %s: %s. The backup is untouched, and what was v1's directory is %s. Type "
+                                   "the same again: it is copied anew" % (name, saved, ", ".join(short), old))
+                    os.rename(to + ".new", to)
+                note["later"].append(name)
+                self.save()
+            left = {}
+            for _ in entries(old, self.leaves(n), left):
+                pass
+            for rel in left:  # what the backup leaves out by name: v1's builds, and what `go` had not saved yet
+                to = os.path.join(new, rel)
+                if rel.split("/")[0] in note.get("later", []):
+                    continue
+                if is_dir(os.path.dirname(to)) and not there(to):
+                    os.rename(os.path.join(old, rel), to)
+            note["filled"] = True
             self.save()
-        for rel in left:
-            to = os.path.join(src, rel)
-            if is_dir(os.path.dirname(to)) and not there(to):
-                os.rename(os.path.join(old, rel), to)
-        if differ(json.load(open(self.path("manifest." + n))), manifest(src, self.leaves(n))):
-            raise Stop("the backup of %s did not come back whole: it is in %s, and what was there in %s" % (n, self.path("backup", n), old))
-        saved = going[n].get("later", [])
+            os.rename(new, src)
+        saved = note.get("later", [])
         stays = [name for name in LATER if name not in saved and there(os.path.join(src, name))] if n == "v1" else []
         going.pop(n)  # the last that can fail is behind: what comes now is only said
         self.save()
@@ -2242,40 +2314,79 @@ class Run:
             say("  %s was not saved at the switch: it stays as it is, and was not looked at" % name)
 
     def look_at_v1(self, restore):
-        """What was changed in v1 since the switch, said; and that v1 can start on what is there, or that there is what to restore."""
-        if restore and ("backup" not in self.s or not is_dir(self.path("backup", "v1"))):
-            raise Stop("there is no whole backup to put back: nothing was moved")
-        if not there(self.path("manifest.v1")):
-            say("  no backup of v1 was made: what was changed in it since is not known")
-            return []
-        if self.s.get("build") != self.build():
+        """What was changed in v1 since the switch, said; and that v1 can start on what is there, or that there is what to restore. Returns
+        what is not known to be as it was: [] only where all of it was compared."""
+        if restore:
+            self.can_restore("v1")
+        if self.s.get("build") != self.build() and "build" in self.s:
             say("  v1 has another build than at the backup (%s): it stays" % self.build())
         try:
-            changed = {n: c for n, c in self.changed().items() if c}
+            now = self.changed()
         except (OSError, ValueError, NotLooked) as e:
             say("  what was changed in v1 since the switch is not known (%s): it stays as it is" % e)
-            changed = {"v1": []}
-        for n, c in ((n, c) for n, c in changed.items() if c):
-            say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
+            now = {"v1": None}
+        now.setdefault("v1", None)
+        for n, c in now.items():
+            if c is None and "backup" not in self.s:
+                say("  no backup of v1 was made yet, so nothing of it was compared: it stays as it is")
+            elif c is None:
+                say("  %s: could not be compared, for what was written down of it at the switch is not there or does not read: it stays as it is" % n)
+            elif c:
+                say("  %s: %d entries were changed since the switch, by something else than this, and stay as they are: %s" % (n, len(c), ", ".join(c[:8])))
         # Nothing of this writes in v1's directory or the login's own store: what is new there is somebody's work. It is asked
         # only that v1 can start on what is there, and not when nothing of it was changed: v1 started on it before.
         try:
-            if "v1" in changed:
+            if now["v1"] != []:
                 self.count_v1("--as-v1")  # whether v1 starts on it, not whether v2 may have it
         except NotLooked as e:
             say("  whether v1's state reads was not looked at: %s" % e)
         except Stop as e:
             if not restore:
                 raise Stop("%s. --restore puts v1's directory back as it was at the switch, and keeps this one" % e)
-        if not changed:
-            say("  v1 is as it was")
+        wrong = [n for n, c in now.items() if c is None or c]
+        self.unknown = now["v1"] is None
+        if "v1" not in wrong:
+            say("  v1 is as it was: %d entries compared%s" % (self.compared["v1"], "" if not wrong else ", but for what is named here"))
         if not self.rehearsal:
             say("  its %s, which nothing of this writes, not looked at" % " and ".join(LATER))
-        return list(changed)
+        return wrong
+
+    def can_restore(self, n):
+        """What would keep --restore from ending, looked at before v2 is ended or anything is moved."""
+        src, backup, going = self.sources()[n], self.path("backup", n), self.s.get("restoring", {}).get(n)
+        old = going["old"] if going and there(going["old"]) else None
+        fault = lambda why: Stop(why + ". Nothing was changed by this, and %s%s" % (
+            "v2 is as it was" if self.v2_up() else "no nexus runs", "" if not old else
+            ". v1's directory as it was before --restore is whole: %s. To go back to that: `mv %s %s`%s, then `back`" % (
+                old, shlex.quote(old), shlex.quote(src), " once %s is out of the way" % src if there(src) else "")))
+        if "backup" not in self.s or not is_dir(backup):
+            raise fault("there is no whole backup to put back (%s)" % backup)
+        then = self.recorded("manifest." + n)
+        if not then:
+            raise fault("what was written down of the backup (%s) is not there or does not read, so nobody can say that it is whole. Plain `back` "
+                        "starts v1 on what is there" % self.path("manifest." + n))
+        short = differ(timeless(then), timeless(manifest(backup, self.leaves(n))))
+        if short:
+            raise fault("the backup is not what was written down of it: %s. Plain `back` starts v1 on what is there" % ", ".join(short[:5]))
+        beside = os.path.dirname(src)
+        os.makedirs(self.path("aside"), exist_ok=True)
+        if os.stat(beside).st_dev != os.stat(self.path("aside")).st_dev:
+            raise fault("%s is on another disk than %s, and cannot be renamed into it" % (src, self.path("aside")))
+        for folder in (beside, self.path("aside")):
+            probe = os.path.join(folder, ".nexus-switch-%d" % os.getpid())
+            try:
+                os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                os.unlink(probe)
+            except OSError as e:
+                raise fault("%s cannot be written in: %s" % (folder, e.strerror or e))
+        need, free = (0 if cloner() else size_of(backup)) + GIB // 4, shutil.disk_usage(beside).free
+        if free < need:
+            raise fault("%.1f GiB free at %s, %.1f wanted" % (free / GIB, beside, need / GIB))
 
     def back_on(self, changed, more=""):
         """The last word: v1 was started, and whether it is what it was."""
-        say("BACK on v1%s%s" % (more, "" if not changed else ". NOT all as at the switch: what was changed since is named above and stays. `back --restore`, "
+        say("BACK on v1%s%s" % (more, "" if not changed else ". Whether v1 is as it was at the switch is not known: it could not be compared" if
+                                self.unknown and changed == ["v1"] else ". NOT all as at the switch: what was changed since is named above and stays. `back --restore`, "
                                 "with v1 stopped, puts v1's directory back as it was, and keeps this one"))
 
     def v2_away(self, stop_v2):
@@ -2339,8 +2450,11 @@ class Run:
             # The way back was finished, and v1 did not come up on what is there, or is not as it should be.
             if locked(self.v1 + "/store"):
                 raise Stop("v1 runs: nothing is put back under it. Quit its window, `%s stop`, then `back --restore` again" % self.v1_program())
+            self.can_restore("v1")
             if not self.s.get("restoring"):
                 self.look_at_v1(True)
+            self.s["v1_due"] = True
+            self.save()
             self.v2_away(stop_v2)
             self.alone()
             self.restore("v1")
@@ -2350,7 +2464,7 @@ class Run:
                 self.start_v1()
             self.back_on([])
             return
-        if self.s.get("back") and not self.s["done"] and (start_v1 or self.s.get("v1_ended")) and not locked(self.v1 + "/store"):
+        if self.s.get("back") and not self.s["done"] and (start_v1 or self.s.get("v1_ended") or self.s.get("v1_due")) and not locked(self.v1 + "/store"):
             say("the last `back` was finished, and v1 does not run: started again on what is there")
             changed = self.look_at_v1(False)
             self.v2_away(stop_v2)  # one that was opened since
@@ -2362,7 +2476,8 @@ class Run:
             self.back_on(changed)
             return
         if self.s.get("back") and not self.s["done"]:
-            say("there is nothing to go back from: the last `back` was finished" + ("" if self.rehearsal or locked(self.v1 + "/store") else ", and v1 does not run"))
+            say("there is nothing to go back from: the last `back` was finished" + ("" if self.rehearsal or locked(self.v1 + "/store") else
+                ", and v1 does not run. This starts it: %s" % shlex.join([self.v1_program(), "supervise", "--start", "--dir", self.v1])))
             return
         if locked(self.v1 + "/store"):
             raise Stop("v1 runs: nothing is put back under it. Quit its window, `%s stop`, then `back` again" % self.v1_program())
@@ -2373,6 +2488,11 @@ class Run:
         cut = list(self.s.get("restoring", {}))
         changed = [] if cut else self.look_at_v1(restore)
         self.can_go_back(start_v1, cut)
+        for n in cut:
+            self.can_restore(n)
+        if (start_v1 or self.s.get("v1_ended")) and not self.rehearsal:
+            self.s["v1_due"] = True
+            self.save()
         self.v2_away(stop_v2)
         for n in cut:
             say("  a --restore was cut: going on with it")
@@ -2406,7 +2526,7 @@ class Run:
         self.save()
         if start_v1:
             self.start_v1_by(start_v1)
-        elif self.s.get("v1_ended") and not self.rehearsal:
+        elif (self.s.get("v1_ended") or self.s.get("v1_due")) and not self.rehearsal:
             self.start_v1()
             start_v1 = True
         self.back_on(changed, " in %.1f s%s" % (time.time() - t, "" if start_v1 else ": start it with `nexus-server supervise --start` (never launchctl alone: v1's stop left its marker)"))
@@ -2920,12 +3040,17 @@ def main():
                 where = "where: " + f.name
             except OSError:
                 pass
-            e = "%s: %s (%s). Mend it, and run this again" % (type(e).__name__, e, where)
+            r = run or Run.now
+            moved = [] if not r else ["what was at %s is at %s" % x for x in r.s.get("moving", {}).items()] + [
+                "v1's directory as it was before --restore is at %s" % x["old"] for x in r.s.get("restoring", {}).values()]
+            e = "something nobody foresaw, in `%s`%s: %s: %s (%s)%s. Type the same again: it goes on from what is noted" % (
+                a.verb, " after the step `%s`" % ([s for s in STEPS if s in r.s["done"]] or ["none"])[-1] if r else "", type(e).__name__, e, where,
+                ". " + "; ".join(moved) if moved else "")
         say("STOPPED: %s" % e)
         run = run or Run.now
-        if run and run.s.get("v1_ended") and not locked(run.v1 + "/store") and not run.v2_up():
+        if run and (run.s.get("v1_ended") or run.s.get("v1_due")) and not locked(run.v1 + "/store") and not run.v2_up():
             # After `lift`, or in the middle of a --restore, `go` goes on with nothing.
-            say("NO NEXUS RUNS NOW. Mend it and type `back` again: it brings v1 up." if run.s.get("lifted") or run.s.get("restoring") else
+            say("NO NEXUS RUNS NOW. Mend it and type `back` again: it brings v1 up." if run.s.get("lifted") or run.s.get("restoring") or run.s.get("v1_due") else
                 "NO NEXUS RUNS NOW. Mend it and type `go` again, or `back` brings v1 up as it was.")
         return 1
     return 0

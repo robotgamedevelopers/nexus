@@ -208,12 +208,144 @@ def half_a_copy():
                     finally:
                         tool["subprocess"].run, tool["cloner"] = real, clone
                     if left_there:      # in its place, and no note that it was compared
-                        os.rename(at / "v1/harness.new", at / "v1/harness")
+                        os.rename(at / "v1.restored/harness.new", at / "v1.restored/harness")
                     run.s = json.loads(Path(run.at).read_text())
                     run.restore("v1")
                 assert tree(at / "v1") == files, (tree(at / "v1"), text.getvalue())
                 assert "its harness and bus-filtered too, byte for byte" in text.getvalue(), text.getvalue()
     print("ok   half a copy of the vendors' homes is never taken for done", flush=True)
+
+
+@contextlib.contextmanager
+def after_go(changed=True):
+    """A switch that was made, as `back` finds it: v1 in its backup and written in since, v2 up. What ends and starts either is made up.
+    (the directory, open the notes and go `back`, what was done)"""
+    with tempfile.TemporaryDirectory(dir=sys.argv[2]) as at:
+        at = Path(at).resolve()
+        os.environ["HOME"] = str(at)
+        for name, text in {"v1/store/snapshot": "whole", "v1/harness/one/login": "login", "v1/builds/one/formats": "one", "client/config": "", "v2/store/log": "of v2"}.items():
+            (at / name).parent.mkdir(parents=True, exist_ok=True)
+            (at / name).write_text(text)
+        did = {"v2 ended": 0, "v1 started": 0, "fails": 0}
+
+        def back(restore):
+            run, text = None, io.StringIO()
+            with contextlib.redirect_stdout(text):
+                try:
+                    run = switch(at)
+                    run.rehearsal, run.app = False, None
+
+                    def start(*_a):
+                        if did["fails"]:
+                            did["fails"] -= 1
+                            raise tool["Stop"]("cut where v1 is started")
+                        did["v1 started"] += 1
+                        for k in ("v1_ended", "v1_due"):
+                            run.s.pop(k, None)
+                        run.save()
+                    run.start_v1, run.alone, run.count_v1, run.end_v2 = start, lambda: None, lambda *_a: "", lambda: did.update({"v2 ended": did["v2 ended"] + 1})
+                    run.can_go_back, run.v2_processes, run.v2_up = lambda *_a: None, lambda: [], lambda: not did["v2 ended"]
+                    run.back(None, None, restore)
+                    why = None
+                except tool["Stop"] as e:
+                    why = str(e)
+                finally:
+                    for held in ("lock", "shared"):
+                        if run or tool["Run"].now:
+                            getattr(run or tool["Run"].now, held).close()
+            return why, text.getvalue()
+        with contextlib.redirect_stdout(io.StringIO()):
+            run = switch(at)
+            run.rehearsal = False
+            run.backup()
+            shutil.copytree(at / "v1/harness", at / ".nexus/switch/backup/v1/harness")
+            run.s.update(done={"backup": 1, "homes": 1}, v1_ended=True)
+            run.save()
+            run.lock.close()
+            run.shared.close()
+        if changed:
+            (at / "v1/store/snapshot").write_text("since the switch")
+        yield at, back, did
+
+
+V1 = {"store/snapshot": "whole", "harness/one/login": "login", "builds/one/formats": "one"}
+
+
+def notes_lost():
+    """Each file of the switch's own notes gone, empty or cut short, for back and back --restore: never a false word, nothing is ended or
+    moved for a way that cannot be gone to its end, and there is always a way that is said."""
+    done = 0
+    for name in ("state.json", "both states", "manifest.v1", "stamps.v1", "backup/v1/store/snapshot"):
+        for how in ("gone", "empty", "cut"):
+            for restore in (False, True):
+                for changed in (False, True):
+                    with after_go(changed) as (at, back, did):
+                        for at_ in [at / ".nexus/switch" / n for n in (("state.json", "state.json.2") if name == "both states" else (name,))]:
+                            whole = at_.read_bytes()
+                            at_.unlink() if how == "gone" else at_.write_bytes(b"" if how == "empty" else whole[:len(whole) // 2])
+                        before = tree(at / "v1")
+                        why, text = back(restore)
+                        where = f"{name} {how}, restore {restore}, changed {changed}: {why}\n{text}"
+                        if why:
+                            assert not did["v2 ended"] and not did["v1 started"] and tree(at / "v1") == before and (at / "v2/store/log").exists(), where
+                            assert "back" in why, where + "no way is said"
+                            if name != "both states":   # the plain way is open still
+                                why, text = back(False)
+                                assert why is None and did["v1 started"] == 1, where + f"then: {why}\n{text}"
+                        else:
+                            assert did["v1 started"] == 1 and not (at / "v2").exists(), where
+                            assert tree(at / "v1") == (V1 if restore else before), where
+                            if changed and not restore:
+                                assert "v1 is as it was" not in text and ("NOT all as at the switch" in text or "not known" in text), where
+                            if name == "stamps.v1" and not changed:
+                                assert "v1 is as it was: 3 entries compared" in text, where
+                        done += 1
+                        assert not (restore and name.startswith(("manifest", "backup")) and did["v2 ended"] and "v1 is as it was" in text and changed), where
+    print(f"ok   the switch's notes gone, empty or cut: {done} ways back", flush=True)
+
+
+def fails_once():
+    """cp leaves a file short and says 1; and is well the next time: the second run ends it."""
+    real = tool["subprocess"].run
+    with after_go() as (at, back, did):
+        clone, tool["cloner"] = tool["cloner"], lambda: None
+
+        def short(cmd, **k):
+            r = real(cmd, **k)
+            if cmd[0] == "/bin/cp" and "v1.restored" in str(cmd[-1]) and (Path(cmd[-1]) / "snapshot").exists():
+                (Path(cmd[-1]) / "snapshot").write_text("wh")
+                r.returncode, r.stderr = 1, ""
+            return r
+        tool["subprocess"].run = short
+        try:
+            why, text = back(True)
+        finally:
+            tool["subprocess"].run = real
+        assert why and "copied anew" in why and not did["v1 started"], (why, text)
+        kept = why.split("what was v1's directory is ")[1].split(". Type")[0]
+        assert tree(Path(kept))["store/snapshot"] == "since the switch"
+        why, text = back(False)
+        tool["cloner"] = clone
+        assert why is None and tree(at / "v1") == V1 and did["v1 started"] == 1 and "NOT all" not in text, (why, text)
+    print("ok   a cp that fails once: the next run ends the restore", flush=True)
+
+
+def start_is_owed():
+    """Cut where v1 is to be started: any later back starts it."""
+    for first, then in ((False, False), (False, True), (True, False), (True, True)):
+        for finished_before in (False, True):
+            with after_go() as (at, back, did):
+                if finished_before:     # and v1 was ended again by hand
+                    assert back(False)[0] is None
+                    did.update({"v1 started": 0})
+                    if not first:       # nothing is owed then
+                        continue
+                did["fails"] = 1
+                why, text = back(first)
+                assert why == "cut where v1 is started", (why, text)
+                why, text = back(then)
+                assert why is None and did["v1 started"] == 1 and "BACK on v1" in text, (first, then, why, text)
+    print("ok   a back that was cut where v1 is started is ended by the next, with or without --restore", flush=True)
 
 
 def whose_login():
@@ -270,6 +402,6 @@ def whose_login():
     print("ok   each login is where it was meant for, or it stops", flush=True)
 
 
-for case in (memories, restore, aside, logins, half_a_copy, whose_login):
+for case in (memories, restore, aside, logins, half_a_copy, notes_lost, fails_once, start_is_owed, whose_login):
     case()
 print("nexus_switch_looks_test: passed")
