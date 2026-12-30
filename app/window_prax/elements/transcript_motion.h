@@ -88,6 +88,8 @@ public:
     // ---- What was drawn, in reading order, each round (reply.h ReplySink, with the entry it is in) ----
     // Text a drag selects and a double-click quotes: a block of an AI's reply, or, with none, another bubble's.
     virtual void paragraph(PrLayoutNode node, std::optional<TextBlock> block) { (void)node; (void)block; }
+    // `node` goes on with the paragraph before it, `between` the two in a copy.
+    virtual void goes_on(PrLayoutNode node, std::string_view between) { (void)node; (void)between; }
     virtual void link(PrLayoutNode leaf, const std::string& url) { (void)leaf; (void)url; }
     // A double-click on `node` quotes `text`, in place of its paragraph's own.
     virtual void quote_as(PrLayoutNode node, std::string text) { (void)node; (void)text; }
@@ -95,7 +97,7 @@ public:
         (void)box; (void)image;
         return {};
     }
-    // A node whose text find must not count or light: a control's.
+    // A node whose text find must not count or light and a drag must not select: a control's, or what nobody sees.
     virtual void aside(PrLayoutNode node) { (void)node; }
     // Whether something is selected: a press on a link then opens nothing.
     virtual bool selected() const { return false; }

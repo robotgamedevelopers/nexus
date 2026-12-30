@@ -747,6 +747,10 @@ private:
     store::Status project_driver(const drivers::SessionSnapshot& snap, std::uint64_t sid,
                                  const std::vector<sync::PromptOutboxRecord>* waiting = nullptr);
     bool recover_prompts_ = true;
+    // A delivery in doubt is said until a prompt the person sent after it was said is taken: by session, the outbox's last
+    // place when it was; for one said by a server before this one, the last place at this one's first look.
+    std::map<std::string, std::uint64_t> doubt_said_at_;
+    std::optional<std::uint64_t> place_before_;
     bool prompts_from_before_ = true;  // until the first recovery: what is being handed over is another server's
     std::map<std::uint64_t, sync::SessionActivityInputs> published_activity_;
     // One script call for an AI: what it writes, sends and claims is committed when it has returned, or not at all
@@ -1033,6 +1037,8 @@ class WindowSounds;
 
 // v1.0.80 View::goalSetText: the goal of a `/goal <text>` line, else empty (app/engine/attachment_send.cpp).
 [[nodiscard]] std::string goal_set_text(const std::string& text);
+// Whether what was typed after /goal sets a goal, by the game (scripts/policy/goal.star; session_goal_person.cpp).
+[[nodiscard]] bool sets_goal(starlark::StarlarkHost* host, const std::string& text);
 // Whether `text` is the command that signs the conversation's account in (scripts/views/workspace.star's /signin).
 [[nodiscard]] bool asks_for_sign_in(starlark::StarlarkHost* host, const std::string& text);
 // Whether a login file of `harness` lies in `home` (sign_in_engine.cpp).
@@ -1169,6 +1175,8 @@ public:
     // A paste of files or a picture reaches the prompt only while the prompt has the keyboard.
     // A drop reaches it while that prompt is showing and no card covers it.
     bool prompt_accepts_attachments(const core::interface::Input& input) const;
+    bool dropped_on_another_tab(const core::interface::Input& input) const;
+    void attach_bytes(std::uint64_t session, window::QuotedImageRef file, const std::string& text);
     // Runs reads a test queued. `now` is the test's clock. The frame path only applies an inbox.
     void finish_prompt_files(AnimationClock::Clock::time_point now);
     // A stat the test invents. `size` is the admission, not the file on disk.
@@ -1178,6 +1186,8 @@ public:
     std::shared_ptr<PromptFilePool> prompt_file_readers();
     // A long paste, as pasted.txt above the prompt; past the 128 MiB, as a file that failed for it.
     void attach_pasted_text(std::uint64_t session, const std::string& text);
+    // A picture quoted from a reply, the same way.
+    void attach_quoted_image(std::uint64_t session, std::string path, std::string alt, const std::string& bytes);
     // Whether what is attached is more than the next window would be given, or still loads: an update waits for it.
     bool holds_an_update() const;
     // What core is told of that, once for each change (core/interface/interface.h kWindowHoldsChannel).

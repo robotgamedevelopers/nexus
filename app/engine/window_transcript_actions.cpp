@@ -112,7 +112,9 @@ bool quote_clip(const WindowActionContext& c, const JsonValue& action, std::stri
     const auto* clip = handed_over(c, action, why);
     if (clip == nullptr || !shown(c, why)) return false;
     auto& draft = c.shell.draft_for_session(c.shell.transcript_control().session());
-    if (clip->image != nullptr) {
+    if (clip->image != nullptr && c.engine != nullptr) {
+        c.engine->attach_quoted_image(c.shell.transcript_control().session(), clip->image_path, clip->image_alt, *clip->image);
+    } else if (clip->image != nullptr) {
         c.shell.end_prompt_history();
         window::QuotedImageRef image;
         image.path = clip->image_path;
