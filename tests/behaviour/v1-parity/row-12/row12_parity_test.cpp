@@ -126,6 +126,13 @@ void status_and_landed(const std::string& dir) {
 
 int main(int argc, char** argv) {
     v1p::card("v1_parity_row12");
+    // Johnny's walls are not v1's Linux wall; no configurable answer limit (rows 2.1, 2.2).
+    v1p::expected_fail({
+        {"cap", "Johnny walls are not v1s Linux wall; no configurable answer limit"},
+        {"refused", "Johnny walls are not v1s Linux wall; no configurable answer limit"},
+        {"status", "Johnny walls are not v1s Linux wall; no configurable answer limit"},
+        {"landed", "Johnny walls are not v1s Linux wall; no configurable answer limit"},
+    });
     const std::string dir = argc > 1 ? argv[1] : ROW12_FIXTURE_DIR;
     grok_mcp_output(dir);
     refused_calls(dir);
