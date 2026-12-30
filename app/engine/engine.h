@@ -730,6 +730,7 @@ private:
     store::Status record_action_result(const sync::PromptOutboxRecord& row, const sync::PromptDispatchOutcome& result);
     store::Status queue_session_create(const sync::SyncCommand& cmd, store::Transaction& tx, sync::CommandResult& res);
     store::Status provision_window_sessions();
+    void send_opening(const std::string& sid, const std::string& opening, std::uint64_t now_ms);
     bool person_starts_ai(const std::string& sid, std::uint64_t now_ms);
     // Aside lines that name the file and the entry, told once into an admin session (or the first kept AI).
     void note_roster_aside(const std::vector<std::string>& notices);
@@ -1115,6 +1116,11 @@ public:
     std::uint64_t script_changes() const noexcept { return script_changes_; }
     bool scripts_drawn() const noexcept { return drawn_scripts_ == script_changes_; }
     void apply_draft_submission_results();
+    // Words the server refused, or whose files did not land, in a session that is closed with them: they go to the prompt of
+    // the session its tab shows instead, with why (v1.0.80 src/sync/mirror.cpp apply keeps them in the tab's prompt).
+    void came_back(std::uint64_t session_id);
+    void show_what_came_back();
+    std::map<std::uint64_t, std::uint64_t> came_back_;      // by session: its tab, 0 when none had it any more
     // A draft that carries quoted images goes as v1 sent attachments (app/engine/attachment_send.cpp): each image
     // uploaded to the server in turn, its line in the prompt made its path there, then the prompt sent. A message
     // that cannot go comes back to the prompt, held.
@@ -1241,6 +1247,7 @@ private:
         // An archived session on its way back, `made` from the start (v1 Mirror::awaitLoadShown); `place`: its load's in the
         // server's outbox.
         bool loads = false;
+        std::string opening;        // what a new one's AI is sent first
         std::uint64_t place = 0;
         std::string request;        // the server's name for it, once it has answered
         // Its page is in view from the press, as a session with a number of the window's own, and what the person enters
@@ -1265,6 +1272,7 @@ private:
     const NewSession* new_page(std::uint64_t session_id) const { return const_cast<UnifiedWindowEngine*>(this)->new_page(session_id); }
     void give_back_page(const NewSession& made, window::DraftState& to, window::DraftState page) const;
     void leave_new_page(NewSession& made, const char* end);      // what was entered there is the person's again, where they came from
+    void take_back_entered(NewSession& made);   // the person's words on its page, before a stop
     void show_new_page(NewSession made);
     void fill_new_session(NewSession& made);    // it is made and listed: all of it goes there
     void wire_session_archive();
