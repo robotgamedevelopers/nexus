@@ -918,7 +918,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     mig::V1Entry outside = t::fixture_entry(5, "a-friend\nFar\n\nHello from far.", at + 5900);
     outside.bus_prompt = "Message from a-friend on the message bus (id 77-1)\nSent: 2026-09-21T19:09:00Z\n\nFar\n\nHello from far.";
     cedar.transcript.push_back(outside);
-    outside.text = "b-friend\nNear\n\nHello from near.";
+    outside.text = "b-friend\nHello from near, and no subject.";
     outside.bus_prompt = "Message from b-friend on the message bus (id 77-2)\nSent: 2026-09-21T19:10:00Z\n\nNear\n\nHello from near.";
     cedar.transcript.push_back(outside);
     S& roof = tab(6, "birch", "claude", "acct-south", "model-d", "low", "the roof");
@@ -941,6 +941,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     wall.info.harness_name = "wall work";
     S& busy = tab(8, "cedar", "codex", "codex-a", "model-f", "xhigh", "the shed");
     busy.driver.working = true;
+    busy.driver.continuation_prompt = "Raise the door frame.";
     busy.driver.session = "019b53cc-8888-7ccc-8ccc-000000000008";
     busy.driver.session_account = "codex-a";
     busy.driver.ended_work = {"make (pid 80): finished on its own"};
@@ -1125,8 +1126,7 @@ int make_rich(const std::string& v1, int swap, std::string& what) {
     made.info.goal = "Begin.";
     mig::V1Change away = info, picked = info, resumed = driver, cleared = info;
     away.info = st.sessions[17].info;
-    away.info.closed = away.info.archived = true;
-    away.info.archived_ms = t::kT0 + 17;
+    away.info.harness = "gone-cli";
     picked.info = st.sessions[7].info;
     picked.info.auto_account = true;
     resumed.driver = st.sessions[5].driver;
