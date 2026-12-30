@@ -115,8 +115,6 @@ inline V1StoreState fixture_store() {
     b.driver.next_turn = 3;
     b.driver.open_turn = 2;  // v1 was in a turn when it was read, with a prompt waiting for its driver
     b.driver.continuation_prompt = "Carry on with the fence.";
-    b.driver.exhausted_accounts = {"acct-south", "acct-west"};
-    b.driver.model_limit_pending = true;
     b.driver.waiting.push_back("And the shed roof.");
 
     V1Session& c = st.sessions[3];

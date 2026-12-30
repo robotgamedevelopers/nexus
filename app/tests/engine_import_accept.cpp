@@ -712,6 +712,8 @@ int main(int argc, char** argv) {
         birch.waiting_goals = {birch.waiting.size() - 1};
         st.sessions[2].queue.push_back("/goal Last, the gate.");
         birch.queued_goals = {st.sessions[2].queue.size() - 1};
+        birch.exhausted_accounts = {"acct-south", "acct-west"};     // what its request reached the limits of
+        birch.model_limit_pending = true;
         mig::testing::add_every_entry(st, 4);
         mig::testing::make_v1_whole(v1, st);
         mig::testing::make_v1_given(v1);
