@@ -2563,6 +2563,19 @@ Status UnifiedServerEngine::open_components(
             }
             return false;
         };
+        // One that is no longer in the person's list is no AI of this nexus: nothing is taken for it, and its senders are told
+        // of what waited. Only by files that were read whole: an AI that is not there is otherwise unknown, not gone.
+        if (loaded.files_present && !loaded.incomplete && !loaded.fell_back) {
+            for (const auto& ai : before_roster.ais) {
+                const bool listed = std::any_of(roster_ais_.begin(), roster_ais_.end(), [&ai](const std::string& name) {
+                    return bus::ascii_lower(name) == bus::ascii_lower(ai.name);
+                });
+                if (ai.removed || listed) continue;
+                if (const auto gone = bus_->remove_ai(ai.name); !gone.ok) {
+                    return Status{Code::os, 0, "A9 BusEngine::remove_ai failed: " + gone.message};
+                }
+            }
+        }
         // An AI this home's bus does not know yet: its friends are told of it (v1 adds an AI to a running server).
         std::set<std::string> added;
         for (const std::string& ai_name : roster_ais_) {
@@ -3569,6 +3582,7 @@ Status UnifiedServerEngine::open_components(
             wreq.working_directory = helper_run_dir();
             wreq.server_helper = true;
         }
+        wreq.session_notes_dir = prep.session_notes_dir;
         wreq.pinned_helper_net_tcp = prep.net_tcp_ports;
         wreq.stdin_data = std::move(prep.stdin_data);
         wreq.check_before_start = std::move(prep.check_before_start);
@@ -7608,7 +7622,18 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         // that came before the drop has no note: its answer reaches nobody.
         const auto note = method == "tools/call" && !caller.is_child && drivers_ ? drivers_->tool_note(caller.session_id)
                                                                                  : nullptr;
-        if (!note) return broker_->handle_json(caller, request_json, std::move(on_reply));
+        // The note below is said beside what is left of a long answer, never lost with the rest.
+        const auto answered = [&](broker::McpServer::Reply reply) {
+            if (!mcp_only || !reply || rpc_tool.rfind("nexus_", 0) != 0) {
+                return broker_->handle_json(caller, request_json, std::move(reply));
+            }
+            std::string said = broker_->handle_json(caller, request_json, [this, conn, caller, rpc_tool, reply](std::string late) {
+                if (!hold_long_answer(conn, caller, rpc_tool, late, reply)) reply(std::move(late));
+            });
+            if (hold_long_answer(conn, caller, rpc_tool, said, reply)) said.clear();
+            return said;
+        };
+        if (!note) return answered(std::move(on_reply));
         const auto told = [note](std::string said) {
             if (!note->given && !said.empty()) note->given = drivers::join_tool_note(said, note->text);
             return said;
@@ -7616,7 +7641,7 @@ std::string UnifiedServerEngine::handle_rpc_inner(
         if (on_reply) {
             on_reply = [reply = std::move(on_reply), told](std::string late) { reply(told(std::move(late))); };
         }
-        return told(broker_->handle_json(caller, request_json, std::move(on_reply)));
+        return told(answered(std::move(on_reply)));
     }
 
     // Direct Engine / Game RPC (`{"op": "..."}`)

@@ -53,6 +53,12 @@ bool confined_exists(const std::string& root, const std::string& rel);
 bool confined_create_new(const std::string& root, const std::string& rel, const std::string& bytes, bool& exists,
                          std::string& why);
 
+// Makes <root>/<name> new, a folder only the login may open (0700); false, with why, when anything is there. (Not on Windows.)
+bool confined_make_folder(const std::string& root, const std::string& name, std::string& why);
+
+// Takes the file <root>/<rel> away, reached as above; one that is not there is nothing.
+void confined_remove_file(const std::string& root, const std::string& rel);
+
 // Tests only: skip openat2 on Linux so the component walk is exercised there too.
 void confined_io_force_walk_for_tests(bool on);
 

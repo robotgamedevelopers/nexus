@@ -1194,6 +1194,15 @@ static bool is_own_mcp_endpoint_dir(const std::string& c_state, bool fold, const
     return is_valid_single_segment(leaf) && leaf.size() > 3u && leaf.compare(0, 3, "ep-") == 0;
 }
 
+// Whether `dir` is exactly the notes the server keeps for one session, <state_dir>/cairn/<number>, links resolved.
+static bool is_session_notes_dir(const std::string& c_state, bool fold, const std::string& dir) {
+    if (c_state.empty() || dir.empty()) return false;
+    const std::string f_dir = fold_wall_path(canonical_clean(dir), fold);
+    const std::string f_all = fold_wall_path(c_state, fold) + "/cairn/";
+    return f_dir.size() > f_all.size() && f_dir.compare(0, f_all.size(), f_all) == 0 &&
+           f_dir.find_first_not_of("0123456789", f_all.size()) == std::string::npos;
+}
+
 bool has_nested_account_secrets(const std::string& dir) {
 #if !defined(_WIN32)
     if (dir.empty() || dir == "/") return false;
@@ -1512,6 +1521,11 @@ Status PlatformWallEnforcer::validate_policy_paths(const wall::WallPolicySpec& p
                           "state_dir/mcp/<seat>/ep-*: " + pspec.mcp_config_dir};
         }
     }
+    if (!pspec.session_notes_dir.empty() &&
+        !is_session_notes_dir(c_state, state_case_fold_ || detect_path_case_fold(c_state), pspec.session_notes_dir)) {
+        return Status{Code::invalid, 0,
+                      "wall refused: not a session's notes under state_dir/cairn/<session>: " + pspec.session_notes_dir};
+    }
     for (const std::string& ef : pspec.extra_exec_files) {
         if (Status s = check_path(ef, false, true); !s.ok()) return s;
     }
@@ -1602,6 +1616,10 @@ Status PlatformWallEnforcer::wrap_with_plan(const wall::WallPolicySpec& pspec,
         // The driver's own MCP endpoint directory, held to its exact place in validate_policy_paths.
         if (!pspec.mcp_config_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.mcp_config_dir) &&
             is_own_mcp_endpoint_dir(c_state_post, fold_post, pspec.seat_name, rd)) {
+            continue;
+        }
+        if (!pspec.session_notes_dir.empty() && canonical_clean(rd) == canonical_clean(pspec.session_notes_dir) &&
+            is_session_notes_dir(c_state_post, fold_post, rd)) {
             continue;
         }
         if (Status sas = check_policy_state_dir_allowlist(pspec, rd, rd, own_account, false); !sas.ok()) return sas;
@@ -2499,6 +2517,7 @@ Status PlatformWallEnforcer::wrap_seat_argv(const SeatWallRequest& req,
     pspec.preflight_command = !req.own_command;
     pspec.scan_argv_for_secrets = !req.own_command;
     pspec.ssh_stand_in_dir = req.stand_in_dir;
+    pspec.session_notes_dir = req.session_notes_dir;
     if (req.own_command) {
         // As v1's project shell (project_tools.py shell_command, which names no --net-deny): any machine, any port, this
         // machine's own too, and on Linux a server of its own. Not port 22: no wall of v2's has it (no_ssh). No Unix
