@@ -101,7 +101,7 @@ MergeFull(cur, r) ==
        ELSE cur
 
 \* The pass answered and the opening went out, as Answer then Complete.
-Answer(cur, r) ==
+TraceAnswer(cur, r) ==
     IF /\ cur.phase = "summarizing"
        /\ cur.pass \in cur.open
        /\ cur.pass \in cur.turn
@@ -117,7 +117,7 @@ Answer(cur, r) ==
     ELSE cur
 
 \* /clear in the merged session ends the merge with no summary, as Clear.
-Clear(cur, r) ==
+TraceClear(cur, r) ==
     IF cur.phase = "summarizing"
     THEN [cur EXCEPT !.open = cur.open \ {cur.pass},
                      !.arch = cur.arch \cup {cur.pass},
@@ -126,7 +126,7 @@ Clear(cur, r) ==
     ELSE cur
 
 \* A source loaded back mid-pass, as LoadBack does.
-LoadBack(cur, r) ==
+TraceLoadBack(cur, r) ==
     IF /\ cur.phase \in {"merging", "summarizing"}
        /\ r.id \in cur.src
        /\ r.id \in cur.arch
@@ -209,9 +209,9 @@ After(r, cur) ==
     CASE r.op = "send" -> {Send(cur, r)}
       [] r.op = "hold" -> {Hold(cur, r)}
       [] r.op = "merge" -> {MergeFull(cur, r)}
-      [] r.op = "loadback" -> {LoadBack(cur, r)}
-      [] r.op = "answer" -> {Answer(cur, r)}
-      [] r.op = "clear" -> {Clear(cur, r)}
+      [] r.op = "loadback" -> {TraceLoadBack(cur, r)}
+      [] r.op = "answer" -> {TraceAnswer(cur, r)}
+      [] r.op = "clear" -> {TraceClear(cur, r)}
       [] r.op = "losenew" -> {LoseNewRestart(cur, r)}
       [] r.op = "restart" -> {RestartOnly(cur, r)}
       [] r.op = "cutresume" -> {CutResume(cur, r)}
