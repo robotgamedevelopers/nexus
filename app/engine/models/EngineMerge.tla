@@ -253,8 +253,10 @@ FailedGivesBack == phase = "failed" => (src \ back) \subseteq open /\ \A i \in s
 \* sessions still in the merge are held to it: one loaded back keeps its live queue, out of the merge.
 NoDoubleQueue == phase = "failed" => \A i \in src \ back : queued[i] = gave[i] + kept[i] + after[i]
 
-\* The opening goes out before any turn of the merged session, and what waited for it goes after it.
-NoTurnBeforeOpening == new \in turn => opened
+\* While the merge runs, no turn opens in the merged session before its opening goes out, and what waited
+\* for it goes after it. Once the merge failed or ended with no summary, the left session is an ordinary one:
+\* the person typing there opens a turn like anywhere else.
+NoTurnBeforeOpening == phase \in {"merging", "summarizing"} => (new \in turn => opened)
 HeldDelivered == opened => held = 0
 
 \* One summary pass per server life.
