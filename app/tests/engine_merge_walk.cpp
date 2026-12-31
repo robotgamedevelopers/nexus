@@ -91,7 +91,7 @@ public:
             tick();
             tick();
             tick();
-            return cutresumed_ && completed_ && kept1_;
+            return cutresumed_ && completed_ && kept2_;
         }
         merge();
         hold();
@@ -507,7 +507,12 @@ private:
             desktop_->pump();
             engine::MergeRecord post;
             require(read_record(post), "a cut merge leaves its record");
-            if (!hasPre) continue;  // the cut took the record itself: merge again
+            // The cut took the record itself: merge again, unless the cut left the merged session behind
+            // (its id would leak into the walk's three). An abandoned attempt starts clean instead.
+            if (!hasPre) {
+                if (open_ids() == std::set<std::uint64_t>{1}) continue;
+                return kAbandon;
+            }
             if (pre.phase == engine::MergePhase::Merging && post.phase == engine::MergePhase::Summarizing) {
                 if (orphans.count(post.pass_id) != 0) return kAbandon;  // adopted: no model path
                 cutresumed_ = true;
