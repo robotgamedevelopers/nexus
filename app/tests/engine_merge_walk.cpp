@@ -428,6 +428,9 @@ private:
         const auto before = open_ids();
         const auto beforeArch = sessions(true);
         const auto beforePhase = phase_now();
+        // Decided before the restart: recovery may deliver a queue left behind into a turn, which the
+        // record model does not track, so only a restart with nothing queued behind it is recorded.
+        const bool quiet = queues_empty();
         reopen(false);
         settle();
         require(open_ids() == before && sessions(true) == beforeArch, "a restart changes nothing open");
@@ -438,9 +441,7 @@ private:
             require(two_count() == 1, "a restart gives nothing back a second time");
             stillonce_ = true;
         }
-        // A queue left behind (the held prompt requeued by a completion, the dropped prompt requeued by a
-        // failure) may ride the restart's recovery into a turn; that delivery is checked above, not traced.
-        if (queues_empty()) record("restart", 0);
+        if (quiet && queues_empty()) record("restart", 0);
     }
 
     void tick() {

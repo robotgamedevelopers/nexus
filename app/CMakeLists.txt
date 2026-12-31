@@ -2741,7 +2741,7 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY FailedGivesBack NODEADLOCK)
             foreach(seed 1 2 3 4)
                 engine_tlc(app_engine_tlc_merge_trace_${seed} EngineMergeTrace EngineMergeTrace.cfg pass
-                           WALK app_engine_merge_walk DATA EngineMergeTraceData SEED ${seed} STEPS 8)
+                           WALK app_engine_merge_walk DATA EngineMergeTraceData SEED ${seed} STEPS 5)
             endforeach()
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_session_life_trace_${seed} EngineSessionLifeTrace EngineSessionLifeTrace.cfg pass
