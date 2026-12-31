@@ -78,15 +78,15 @@ Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
     /\ phase # "merging"
     /\ IF phase = "summarizing" /\ i = new THEN held < MaxHeld ELSE TRUE
-    /\ IF phase = "summarizing" /\ i = new THEN /\ held' = held + 1
-                                                  /\ UNCHANGED <<queued, gave, kept, after, turn>>
-       ELSE /\ IF i \in turn THEN /\ queued' = [queued EXCEPT ![i] = @ + 1]
-                                       /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1]
-                                          ELSE UNCHANGED after
-                                    /\ UNCHANGED turn
-                    ELSE /\ turn' = turn \cup {i} /\ UNCHANGED <<queued, after>>
-            /\ UNCHANGED <<held, gave>>
-    /\ UNCHANGED <<phase, open, arch, src, new, pass, stopped, dropped, owed, opened, answered, back, gave, kept,
+    /\ CASE phase = "summarizing" /\ i = new -> /\ held' = held + 1
+                                                   /\ UNCHANGED <<queued, gave, kept, after, turn>>
+             [] i \in turn -> /\ queued' = [queued EXCEPT ![i] = @ + 1]
+                                /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1]
+                                   ELSE UNCHANGED after
+                                /\ UNCHANGED <<held, gave, turn>>
+             [] OTHER -> /\ turn' = turn \cup {i}
+                          /\ UNCHANGED <<queued, after, held, gave>>
+    /\ UNCHANGED <<phase, open, arch, src, new, pass, stopped, dropped, owed, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
 TypeHeld(i) ==
