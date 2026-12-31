@@ -83,9 +83,9 @@ Type(i) ==
              [] i \in turn -> /\ queued' = [queued EXCEPT ![i] = @ + 1]
                                 /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1]
                                    ELSE UNCHANGED after
-                                /\ UNCHANGED <<held, gave, turn>>
+                                /\ UNCHANGED <<held, gave, kept, turn>>
              [] OTHER -> /\ turn' = turn \cup {i}
-                          /\ UNCHANGED <<queued, after, held, gave>>
+                          /\ UNCHANGED <<queued, after, held, gave, kept>>
     /\ UNCHANGED <<phase, open, arch, src, new, pass, stopped, dropped, owed, opened, answered, back,
                    fresh, lives, passruns, crashes>>
 
