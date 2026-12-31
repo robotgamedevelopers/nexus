@@ -50,12 +50,12 @@ public:
                 ++interrupts_;
                 return {kResult};
             }
-            if (line.find("\"role\":\"user\"") == std::string_view::npos) return {};
-            prompts_.emplace_back(line);
             if (line.find("--- the merged transcript ---") != std::string_view::npos) {
                 if (released_) return {make_text_delta("Standing work stands thus."), kResult};
                 return {make_text_delta("working ")};
             }
+            if (line.find("\"role\":\"user\"") == std::string_view::npos) return {};
+            prompts_.emplace_back(line);
             return {make_text_delta("working ")};
         }} {
         write_roster_fixtures(state_.path, R"({"version":2,"ais":[{"name":"alpha","accounts":["fixture"],"admin":true}]})");
@@ -469,9 +469,11 @@ private:
 
     int cutmerge() {
         for (int t = 0; t < kCutTries; ++t) {
-            submit_nopump("/merge");
+            // Armed before the submit: the fault must land in the merge's dispatch, and the window's own
+            // writes run first.
             armed_ = 1 + rng_.below(24);
             fired_ = false;
+            submit_nopump("/merge");
             for (int n = 0; n < 64 && !fired_; ++n) {
                 desktop_->turn();
                 const std::string ph = phase_now();
