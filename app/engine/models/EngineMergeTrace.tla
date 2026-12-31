@@ -135,6 +135,32 @@ TraceLoadBack(cur, r) ==
                      !.back = cur.back \cup {r.id}]
     ELSE cur
 
+\* The merged session archived mid-pass fails the merge at the next start,
+\* as LoseNew then Restart do.
+LoseNewRestart(cur, r) ==
+    IF /\ cur.phase = "summarizing"
+       /\ cur.new \in cur.open
+    THEN LET G == cur.src \cap cur.arch
+             opened1 == (cur.open \cup G) \ {cur.new}
+             archived1 == (cur.arch \cup {cur.new}) \ cur.src
+         IN [cur EXCEPT !.open = IF cur.pass \in opened1 THEN opened1 \ {cur.pass} ELSE opened1,
+                        !.arch = IF cur.pass \in opened1 THEN archived1 \cup {cur.pass} ELSE archived1,
+                        !.turn = IF cur.pass \in opened1 THEN cur.turn \ {cur.pass} ELSE cur.turn,
+                        !.queued = [j \in Ids |-> IF j \in G THEN cur.dropped[j] ELSE cur.queued[j]],
+                        !.gave = [j \in Ids |-> IF j \in G THEN cur.dropped[j] ELSE cur.gave[j]],
+                        !.kept = [j \in Ids |-> IF j \in G THEN 0 ELSE cur.queued[j]],
+                        !.phase = "failed",
+                        !.lives = cur.lives + 1,
+                        !.crashes = cur.crashes + 1]
+    ELSE cur
+
+\* A clean restart settles nothing: the merge is done or failed, or the
+\* pass is still running. A restart that settles is its own op.
+RestartOnly(cur, r) ==
+    IF cur.crashes < MaxCrashes
+    THEN [cur EXCEPT !.crashes = cur.crashes + 1, !.lives = cur.lives + 1]
+    ELSE cur
+
 \* The crash came before any archive: the merge fails whole at the next
 \* start, as Restart then Fail do.
 CutFailFull(cur, r) ==
