@@ -558,6 +558,8 @@ drivers::Status UnifiedServerEngine::complete_merge_pass(const StoredMerge& stor
     }
     if (const auto listed = publish_roster_sessions(); !listed.is_ok())
         return abort_merge(stored, listed.message());
+    // What waited went after the opening, in order: nothing waits anymore.
+    done.held.clear();
     done.phase = MergePhase::Done;
     if (const auto kept = write_merge_record({stored.key, done}); !kept.is_ok())
         return abort_merge(stored, kept.message());
