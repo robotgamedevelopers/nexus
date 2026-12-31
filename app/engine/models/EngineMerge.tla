@@ -77,12 +77,12 @@ Init ==
 Type(i) ==
     /\ i \in open /\ Cardinality(open) < MaxId /\ queued[i] = 0
     /\ phase # "merging"
-    /\ IF phase = "summarizing" /\ i = new THEN held < MaxHeld ELSE TRUE
+    /\ (IF phase = "summarizing" /\ i = new THEN held < MaxHeld ELSE TRUE)
     /\ CASE phase = "summarizing" /\ i = new -> /\ held' = held + 1
                                                    /\ UNCHANGED <<queued, gave, kept, after, turn>>
              [] i \in turn -> /\ queued' = [queued EXCEPT ![i] = @ + 1]
-                                /\ IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1]
-                                   ELSE UNCHANGED after
+                                /\ (IF phase = "failed" THEN after' = [after EXCEPT ![i] = @ + 1]
+                                    ELSE UNCHANGED after)
                                 /\ UNCHANGED <<held, gave, kept, turn>>
              [] OTHER -> /\ turn' = turn \cup {i}
                           /\ UNCHANGED <<queued, after, held, gave, kept>>
@@ -130,7 +130,7 @@ StopArchive(i) ==
 \* The summary pass starts once every source is archived: one pass, on the AI's own sessions.
 PassStart ==
     /\ phase = "merging" /\ new # NoId /\ pass = NoId /\ passruns < lives + 1
-    /\ IF Fault = "wait" THEN TRUE ELSE src \subseteq arch
+    /\ (IF Fault = "wait" THEN TRUE ELSE src \subseteq arch)
     /\ \E id \in Ids \ (open \cup arch) : pass' = id /\ open' = open \cup {id} /\ turn' = turn \cup {id}
     /\ phase' = "summarizing" /\ answered' = FALSE /\ passruns' = passruns + 1
     /\ UNCHANGED <<arch, src, new, stopped, dropped, owed, queued, held, opened, back, gave, kept, after, fresh, lives, crashes>>
@@ -166,9 +166,9 @@ Fail ==
     /\ LET restored == src \cap arch
            opened1 == open \cup restored
            archived1 == arch \ src
-       IN /\ open' = IF pass \in opened1 THEN opened1 \ {pass} ELSE opened1
-          /\ arch' = IF pass \in opened1 THEN archived1 \cup {pass} ELSE archived1
-          /\ turn' = IF pass \in opened1 THEN turn \ {pass} ELSE turn
+       IN /\ open' = (IF pass \in opened1 THEN opened1 \ {pass} ELSE opened1)
+          /\ arch' = (IF pass \in opened1 THEN archived1 \cup {pass} ELSE archived1)
+          /\ turn' = (IF pass \in opened1 THEN turn \ {pass} ELSE turn)
           /\ queued' = [i \in Ids |-> IF i \in restored THEN dropped[i] ELSE queued[i]]
           /\ gave' = [i \in Ids |-> IF i \in restored THEN dropped[i] ELSE gave[i]]
           /\ kept' = [i \in Ids |-> IF i \in restored THEN 0 ELSE queued[i]]
@@ -191,9 +191,9 @@ LoseNew ==
     /\ LET restored == src \cap arch
            opened1 == (open \cup restored) \ {new}
            archived1 == (arch \cup {new}) \ src
-       IN /\ open' = IF pass \in opened1 THEN opened1 \ {pass} ELSE opened1
-          /\ arch' = IF pass \in opened1 THEN archived1 \cup {pass} ELSE archived1
-          /\ turn' = IF pass \in opened1 THEN turn \ {pass} ELSE turn
+       IN /\ open' = (IF pass \in opened1 THEN opened1 \ {pass} ELSE opened1)
+          /\ arch' = (IF pass \in opened1 THEN archived1 \cup {pass} ELSE archived1)
+          /\ turn' = (IF pass \in opened1 THEN turn \ {pass} ELSE turn)
           /\ queued' = [i \in Ids |-> IF i \in restored THEN dropped[i] ELSE queued[i]]
           /\ gave' = [i \in Ids |-> IF i \in restored THEN dropped[i] ELSE gave[i]]
           /\ kept' = [i \in Ids |-> IF i \in restored THEN 0 ELSE queued[i]]
@@ -210,7 +210,7 @@ Clear ==
 Restart ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1 /\ lives' = lives + 1
-    /\ IF Fault = "forget" THEN dropped' = Zero ELSE UNCHANGED dropped
+    /\ (IF Fault = "forget" THEN dropped' = Zero ELSE UNCHANGED dropped)
     /\ UNCHANGED <<phase, open, arch, src, new, pass, turn, stopped, owed, queued, held, opened, answered, back, gave, kept, after,
                    fresh, passruns>>
 
