@@ -1848,6 +1848,17 @@ if(NEXUS_UNIFIED_ENGINE)
         endif()
 
         # The trace walk of engine/models/EngineSessionLife.tla over the real engine: sessions closed and loaded.
+        # The trace walk of engine/models/EngineMerge.tla over the real engine: /merge's record is walked
+        # through its summary, its /clear end, its archive-new failure, and a crash mid-merge.
+        add_executable(app_engine_merge_walk tests/engine_merge_walk.cpp)
+        target_link_libraries(app_engine_merge_walk PRIVATE nexus_app_engine)
+        target_include_directories(app_engine_merge_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+        target_compile_definitions(app_engine_merge_walk PRIVATE NEXUS_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+        target_compile_options(app_engine_merge_walk PRIVATE ${app_warnings})
+        if(MSVC)
+            target_compile_definitions(app_engine_merge_walk PRIVATE _CRT_SECURE_NO_WARNINGS)
+        endif()
+
         add_executable(app_engine_session_life_walk tests/engine_session_life_walk.cpp)
         target_link_libraries(app_engine_session_life_walk PRIVATE nexus_app_engine)
         target_include_directories(app_engine_session_life_walk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -2728,6 +2739,10 @@ if(NEXUS_UNIFIED_ENGINE)
                        invariant PROPERTY SourcesArchived NODEADLOCK)
             engine_tlc(app_engine_tlc_merge_forget EngineMerge witnesses/WEngineMergeForget.cfg
                        invariant PROPERTY FailedGivesBack NODEADLOCK)
+            foreach(seed 1 2 3 4)
+                engine_tlc(app_engine_tlc_merge_trace_${seed} EngineMergeTrace EngineMergeTrace.cfg pass
+                           WALK app_engine_merge_walk DATA EngineMergeTraceData SEED ${seed} STEPS 8)
+            endforeach()
             foreach(seed 1 2 3)
                 engine_tlc(app_engine_tlc_session_life_trace_${seed} EngineSessionLifeTrace EngineSessionLifeTrace.cfg pass
                            WALK app_engine_session_life_walk DATA EngineSessionLifeTraceData SEED ${seed} STEPS 60)
