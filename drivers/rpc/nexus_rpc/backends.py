@@ -2470,6 +2470,44 @@ def reload_note(turn, loaded):
 async def acp_select(rpc, turn, sid, configs, known, model=True):
     """Selects the turn's model on the ACP session (unless `model` is false: it runs it already), then its effort.
     `known`: the configs say which model the session runs. The session then runs what the turn names."""
+    verify = turn.harness == "antigravity" and acp_option(configs, "model") is not None
+    if verify:
+        # A refused change may still have moved a parked host off its previous settings.
+        turn.session_model = turn.session_effort = None
+    for _ in range(2):
+        configs, effective_model = await _acp_apply(rpc, turn, sid, configs, known, model, verify)
+        if not verify:
+            break
+        # Effort is model-specific. Check both values after the last write, before publishing either.
+        actual = (acp_option(configs, "model") or {}).get("currentValue")
+        effort = (acp_option(configs, "effort") or {}).get("currentValue")
+        if (not effective_model or actual == effective_model) and (not turn.effort or effort == turn.effort):
+            break
+        if not actual:
+            raise Failure("Antigravity did not confirm the model. No prompt was sent.", "other")
+        known, model = True, True
+    else:
+        from .driver import IDENTIFIER
+
+        def label(value):
+            return value if isinstance(value, str) and IDENTIFIER.fullmatch(value) else "unknown"
+
+        raise Failure(f"Antigravity reported {label(actual)} ({label(effort)}) after two attempts to select "
+                      f"{label(effective_model)} ({turn.effort or 'default'}). No prompt was sent.", "other")
+    turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
+    eff_opt = acp_option(configs, "effort")
+    cur_eff = eff_opt.get("currentValue") if isinstance(eff_opt, dict) else None
+    effective_effort = turn.effort or (cur_eff if isinstance(cur_eff, str) else "")
+    turn.effective_model, turn.effective_effort = effective_model, effective_effort
+    agents = getattr(turn, "agents", None)
+    if hasattr(agents, "set_parent"):
+        offered_models = list(acp_values((acp_option(configs, "model") or {}).get("options", [])))
+        agents.set_parent(effective_model, effective_effort, offered=offered_models or None)
+    if turn.harness == "grok":
+        turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
+
+
+async def _acp_apply(rpc, turn, sid, configs, known, model, verify):
     effective_model = turn.model or ""
     if model and turn.model:
         choice = acp_option(configs, "model")
@@ -2492,12 +2530,21 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
                 # The effort levels a session lists are those of its model as it is now.
                 if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
                     configs = reply["configOptions"]
+                elif verify:
+                    raise Failure("Antigravity did not confirm the selection. No prompt was sent.", "other")
         else:
             await rpc.call("session/set_model", {"sessionId": sid, "modelId": turn.model})
     elif not effective_model:
         cur_m = (acp_option(configs, "model") or {}).get("currentValue")
         if isinstance(cur_m, str):
             effective_model = cur_m
+    if verify and effective_model:
+        # Never set effort on the wrong model or infer its levels from that model.
+        selected = (acp_option(configs, "model") or {}).get("currentValue")
+        if not selected:
+            raise Failure("Antigravity did not confirm the model. No prompt was sent.", "other")
+        if selected != effective_model:
+            return configs, effective_model
     if turn.effort:
         config = acp_option(configs, "effort")
         name = "Antigravity" if turn.harness == "antigravity" else "This ACP session"
@@ -2513,17 +2560,9 @@ async def acp_select(rpc, turn, sid, configs, known, model=True):
         )
         if isinstance(reply, dict) and isinstance(reply.get("configOptions"), list):
             configs = reply["configOptions"]
-    turn.configs, turn.session_model, turn.session_effort = configs, turn.model, turn.effort
-    eff_opt = acp_option(configs, "effort")
-    cur_eff = eff_opt.get("currentValue") if isinstance(eff_opt, dict) else None
-    effective_effort = turn.effort or (cur_eff if isinstance(cur_eff, str) else "")
-    turn.effective_model, turn.effective_effort = effective_model, effective_effort
-    agents = getattr(turn, "agents", None)
-    if hasattr(agents, "set_parent"):
-        offered_models = list(acp_values((acp_option(configs, "model") or {}).get("options", [])))
-        agents.set_parent(effective_model, effective_effort, offered=offered_models or None)
-    if turn.harness == "grok":
-        turn.current_meter().apply_model_window(turn.model or getattr(turn, "current_model_id", None))
+        elif verify:
+            raise Failure("Antigravity did not confirm the selection. No prompt was sent.", "other")
+    return configs, effective_model
 
 
 def grok_goal(method, params):
