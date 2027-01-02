@@ -9,12 +9,16 @@ once the look is let go the AI is checked again by itself.
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from merge_functional import Nexus, read  # noqa: E402
+
+# The line each check's verdict leaves in the server's log.
+FOUND = r"nexus-server: health: ada \S+"
 
 
 def run(n):
@@ -31,14 +35,13 @@ def run(n):
     n.until(lambda: "did not open within" in read(log), "the look timed out", 30)
     said = [line for line in read(log).splitlines() if "did not open within" in line]
     assert any("ada" in line for line in said), said
-    assert not any("not ready" in line for line in said), said
+    assert "not ready" not in read(log), read(log)
     at = len(read(log))
     hold.unlink()
     # Well before the recheck of an AI unknown (fifteen minutes): its look came back, so it is checked again.
-    n.until(lambda: "ada" in "".join(line for line in read(log)[at:].splitlines(True) if "health" in line),
-            "ada checked again once its directory opened")
-    assert "did not open within" not in read(log)[at:], read(log)[at:]
-    print(read(log)[-1500:])
+    n.until(lambda: re.search(FOUND, read(log)[at:]), "ada checked again once its directory opened")
+    for held in ("did not open within", "still waiting for it to open"):
+        assert held not in read(log)[at:], read(log)[at:]
 
 
 def main():

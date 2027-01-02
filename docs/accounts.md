@@ -117,7 +117,9 @@ does: macOS holds every new access to a volume while any program's privacy dialo
 or not nexus has its own grant (Studio, 2027-01-01: a build tool's dialog held the look on the server's loop, and the
 server answered nobody for ten minutes). A look past its ten seconds leaves the AI unknown, saying which directory did
 not open and that a dialog may be open on this machine's screen. No second look is started at that directory while the
-first is held, and when it opens the AI is checked again at once.
+first is held, and when it opens the AI is checked again at once. A session's start still looks at its directory's path
+on the server's loop (its links and its owner, without opening it: `Drivers::carryOut`, and `readsOf` for old homes);
+whether macOS holds those too is not measured (`docs/roadmap.sexp` `t-hd-start`).
 
 Each AI is then ready, or not ready with one plain sentence saying why and one action that fixes it. A not-ready AI's
 tab shows its state cursor steady red, never a notice in its transcript (a failure is the log and the red cursor, as for

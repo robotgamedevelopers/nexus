@@ -408,6 +408,10 @@ bool makeDefaultHome(const Subject& s) {
     return made && ::access(s.cwd.c_str(), F_OK) == 0;
 }
 
+void readOldHomes(Subject& s, const std::string& home, const accounts::Registry& registry) {
+    if (!s.oldHomes.empty()) s.reads = oldHomesReadable(home, &registry, s.name);
+}
+
 std::vector<Subject> subjects(const World& w) {
     std::vector<Subject> out;
     if (w.registry == nullptr) return out;
@@ -454,7 +458,8 @@ std::vector<Subject> subjects(const World& w) {
         s.limited = accounts::limitedFor(w.registry, ai.name, s.account);
         s.admin = isAdmin(w.table, w.registry, sync::SessionInfo{ai.name, s.harness, s.account, {}, {}});
         s.keepsOut = w.registry->keepsOut;
-        if (takesReadDirs(s.harness)) s.reads = oldHomesReadable(w.home, w.registry, ai.name);
+        if (takesReadDirs(s.harness)) s.oldHomes = ai.oldHomes;
+        if (!w.looksLater) readOldHomes(s, w.home, *w.registry);
         if (account != nullptr && account->requiresVerifiedEmail() && s.takesAccount && !w.verifiedHelper.empty() &&
                 !w.authClaude.empty()) {
             s.accountEmail = account->email;
@@ -501,6 +506,8 @@ std::string fingerprint(const Subject& s) {
     put(s.limited ? "limited" : "free");
     put(s.admin ? "admin" : "sandboxed");
     for (const std::string& d : s.keepsOut) put(d);
+    put("old homes");
+    for (const std::string& d : s.oldHomes) put(d);
     put("reads");
     for (const std::string& d : s.reads) put(d);
     return f;
@@ -813,9 +820,10 @@ void Looks::start(const Ticket& ticket, const Subject& subject, Look look, Milli
         }
     }
     auto slot = std::make_shared<Slot>();
+    slot->subject = subject;
     std::string why;
     if (!host_.run([slot, look = std::move(look)] {
-            slot->verdict = look();
+            slot->verdict = look(slot->subject);
             slot->done.store(true, std::memory_order_release);
         }, &why)) {
         early_.push_back(Done{ticket, subject, timedOut(subject, "cwd", "no thread could be started for it: " + why),
@@ -855,7 +863,7 @@ Looks::Served Looks::serve(Millis now) {
         Out& o = *it;
         if (o.slot->done.load(std::memory_order_acquire)) {
             if (!o.stuck) {
-                served.done.push_back(Done{o.ticket, o.subject, std::move(o.slot->verdict), false});
+                served.done.push_back(Done{o.ticket, std::move(o.slot->subject), std::move(o.slot->verdict), false});
             } else if (fault != Fault::Silent) {
                 served.back.push_back(o.ticket.ai);
             }

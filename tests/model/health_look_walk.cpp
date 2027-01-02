@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
                 s.name = p;
                 s.cwd = "/" + p;
                 host.place = p;
-                looks.start(Ticket{p, ++generation}, s, [] { return std::optional<Verdict>(); }, now);
+                looks.start(Ticket{p, ++generation}, s, [](health::Subject&) { return std::optional<Verdict>(); }, now);
                 if (free) {
                     deadline[p] = now + kDeadline;
                 } else {

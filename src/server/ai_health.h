@@ -77,6 +77,7 @@ struct Subject {
     bool takesAccount = false;      // its driver line passes --account
     bool limited = true;            // accounts::limitedFor
     std::vector<std::string> keepsOut;
+    std::vector<std::string> oldHomes;  // as ais.json lists them; which can be read now is the look's to find (reads)
     std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
     // Its account is a verified Claude login and the check's helper was refused (World::verifiedHelperRefused): why.
@@ -111,10 +112,15 @@ struct World {
     // Each account whose harness could not reach its provider on its last turn, with the driver's cause
     // (Drivers::unreachable): an AI on one can't reach its provider (before), never called signed out for it.
     std::map<std::string, std::string> unreachable;
+    // The caller runs each look off its own loop: subjects() then opens no directory of an AI's (readOldHomes is the
+    // look's). False, the old homes are read at once.
+    bool looksLater = false;
 };
 
 // Every AI the registry holds, in its order, as a subject.
 std::vector<Subject> subjects(const World& world);
+// Finds which of the subject's old homes can be read now (reads). Opens its home and looks at each: the look's thread.
+void readOldHomes(Subject& s, const std::string& home, const accounts::Registry& registry);
 // A subject's inputs as one string: a change of it is a change the book is told of (ReadinessBook::changed).
 std::string fingerprint(const Subject& subject);
 
@@ -178,11 +184,12 @@ LookHost& lookThreads();
 // The looks before a start, each for one ticket, off the server's loop (models/HealthLook.tla, bound by
 // tests/model/health_look_walk.cpp). Every look started is answered: with what it found, or at its deadline with "timed
 // out", which says nothing of the AI (timedOut, as a probe's). One past its deadline is left where it is held, and no
-// other is started for that AI and directory meanwhile (OneLook), so a volume held for an hour costs one thread an AI;
+// other is started for that AI and directory meanwhile (OneLook), so a volume held for an hour costs one thread for each;
 // when it does come back its AI is named, to be checked again at once (BackTold).
 class Looks {
 public:
-    using Look = std::function<std::optional<Verdict>()>;
+    // What it finds of the subject itself (readOldHomes) it writes there.
+    using Look = std::function<std::optional<Verdict>(Subject&)>;
     explicit Looks(LookHost& host, Millis deadline = kLookMs) : host_(host), deadline_(deadline) {}
     Looks(const Looks&) = delete;
     Looks& operator=(const Looks&) = delete;
@@ -215,7 +222,8 @@ private:
     // What the thread leaves; held by both, so a look that comes back after the server dropped it writes to no one's.
     struct Slot {
         std::atomic<bool> done{false};
-        std::optional<Verdict> verdict;     // read only once done
+        Subject subject;                    // these two read only once done
+        std::optional<Verdict> verdict;
     };
     struct Out {
         Ticket ticket;

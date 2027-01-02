@@ -97,6 +97,7 @@ std::vector<std::string> ReadinessBook::tick(Millis now) {                      
 void ReadinessBook::recheckNow(const std::string& ai) {
     if (const auto it = entries_.find(ai); it != entries_.end()) it->second.recheckAt = 0;
 }
+
 bool ReadinessBook::prompted(const std::string& ai) {                          // Prompt
     auto it = entries_.find(ai);
     if (it == entries_.end() || it->second.shown != Readiness::NotReady) return false;

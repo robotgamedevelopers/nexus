@@ -618,7 +618,8 @@ private:
     std::unique_ptr<health::Probes> probes_;
     health::Looks looks_{health::lookThreads()};           // each check's look at the files, off this loop
     std::map<std::string, std::string> healthPrints_;      // by AI: the inputs its last check looked at
-    std::map<std::string, health::Subject> probing_;       // by AI: the subject of the check running
+    // The subject of each driver's check running, by AI and generation: an AI taken out and put back can have two.
+    std::map<std::pair<std::string, std::uint64_t>, health::Subject> probing_;
     std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
     std::set<std::string> healthAdmin_;                    // the AIs that were admin (isAdmin) at the last scan
     Millis nextHealthScan_ = 0;
@@ -1913,6 +1914,7 @@ void Server::healthScan(Millis now) {
     world.machine = machine_;
     world.hostName = host_;
     world.home = paths_.home;
+    world.looksLater = true;        // an AI's directories are opened off this loop alone (health::Looks)
     world.verifiedHelper = verifiedHelper_;
     world.verifiedHelperRefused = verifiedHelperRefused_;
     world.authClaude = authClaude_;
@@ -1949,10 +1951,11 @@ void Server::healthScan(Millis now) {
         if (s == subjects.end()) continue;
         // Off this loop: the look opens the AI's directory, which macOS can hold for as long as a privacy dialog of any
         // program waits for its answer (ai_health.h kLookMs). healthServe takes what it found.
-        looks_.start(t, *s, [s = *s, home = paths_.home, drivers = paths_.drivers, self = paths_.self,
-                             hold = seams::lookHold()] {
+        looks_.start(t, *s, [registry = *hub_->accounts(), home = paths_.home, drivers = paths_.drivers, self = paths_.self,
+                             hold = seams::lookHold()](health::Subject& s) {
             while (!hold.empty() && ::access(hold.c_str(), F_OK) == 0)      // the test build alone (test_seams.h)
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            health::readOldHomes(s, home, registry);
             return health::before(s, health::realFiles(), home, drivers, self);
         }, now);
     }
@@ -2174,7 +2177,7 @@ bool Server::healthPublish() {
 bool Server::healthServe(Millis now) {
     if (!probes_ || !hub_) return false;
     for (health::Probes::Done& d : probes_->serve(now)) {
-        const auto s = probing_.find(d.ticket.ai);
+        const auto s = probing_.find({d.ticket.ai, d.ticket.generation});
         if (s == probing_.end()) continue;
         const Verdict v = health::judge(s->second, d.result, health::realFiles(), paths_.home, paths_.self);
         probing_.erase(s);
@@ -2188,7 +2191,7 @@ bool Server::healthServe(Millis now) {
             healthFinish(d.ticket, d.verdict.value_or(Verdict{}), now);
             continue;
         }
-        probing_[d.ticket.ai] = d.subject;
+        probing_[{d.ticket.ai, d.ticket.generation}] = d.subject;
         probes_->start(d.ticket, health::probeArgv(d.subject, d.ticket.deep), now);
     }
     // A directory that was held opened: its AI is checked again now, not at the next recheck.
@@ -4623,7 +4626,7 @@ void readinessAfterApply(const Paths& p) {
     std::string reply, why;
     std::vector<health::Row> rows;
     bool settled = false;
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(commandLimits(p).probeMs + 5000);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(health::kLookMs + commandLimits(p).probeMs + 5000);
     while (true) {
         if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) return;
         if (settled || std::chrono::steady_clock::now() >= deadline) break;

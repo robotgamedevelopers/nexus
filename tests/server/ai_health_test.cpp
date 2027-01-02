@@ -742,8 +742,8 @@ void looks() {
     ada.cwd = "/Volumes/big/ada";
     bo.name = "bo";
     bo.cwd = "/home/bo";
-    const auto clear = [] { return std::optional<Verdict>(); };
-    const auto gone = [] { return std::optional<Verdict>(Verdict{Readiness::NotReady, "gone", "make it", "cwd"}); };
+    const auto clear = [](health::Subject&) { return std::optional<Verdict>(); };
+    const auto gone = [](health::Subject&) { return std::optional<Verdict>(Verdict{Readiness::NotReady, "gone", "make it", "cwd"}); };
     CHECK(l.waitMs(0) == -1);
     // Starting one runs nothing here, and each is answered with what it found.
     l.start(Ticket{"ada", 1}, ada, clear, 0);
@@ -780,12 +780,40 @@ void looks() {
     s = l.serve(6000);
     CHECK(s.done.empty() && s.back == std::vector<std::string>{"ada"});
     CHECK(l.at("ada", ada.cwd) == health::Looks::At::None && l.waitMs(6000) == -1);
+    // What a look finds of its subject comes back with it: the old homes the driver is then given.
+    l.start(Ticket{"ada", 4}, ada, [](health::Subject& s) {
+        s.reads = {"/old/ada"};
+        return std::optional<Verdict>();
+    }, 6000);
+    host.held.back()();
+    s = l.serve(6000);
+    CHECK(s.done.size() == 1 && s.done[0].subject.reads == std::vector<std::string>{"/old/ada"});
     // No thread to be had: said, not ready of nothing.
     host.fail = true;
     l.start(Ticket{"ada", 4}, ada, clear, 6000);
     s = l.serve(6000);
     CHECK(s.done.size() == 1 && s.done[0].verdict && s.done[0].verdict->state == Readiness::Unknown);
     CHECK(has(s.done[0].verdict->reason, "no threads left"));
+}
+
+// The scan on the loop reads no old home; its look does.
+void oldHomesLater() {
+    accounts::Registry registry;
+    accounts::AI ada;
+    ada.name = "ada";
+    ada.oldHomes = {"/"};       // a directory everywhere
+    registry.ais = {ada};
+    health::World w;
+    w.registry = &registry;
+    w.home = "/nonexistent";
+    w.table = parseDriverTable("driver codex /bin/codex\nai ada codex /home/ada\n", w.home);
+    w.looksLater = true;
+    health::Subject s = health::subjects(w).at(0);
+    CHECK(s.reads.empty() && s.oldHomes == ada.oldHomes);
+    registry.ais[0].oldHomes.push_back("/gone");
+    CHECK(health::fingerprint(s) != health::fingerprint(health::subjects(w).at(0)));
+    health::readOldHomes(s, w.home, registry);
+    CHECK(s.reads == std::vector<std::string>{"/"});
 }
 
 // A directory that was held opened: its AI, unknown, is rechecked now and not in fifteen minutes, as far as any recheck.
@@ -885,6 +913,7 @@ int main() {
     judge();
     probes();
     looks();
+    oldHomesLater();
     recheckNow();
     wire();
     cursor();
