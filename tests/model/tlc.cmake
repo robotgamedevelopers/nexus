@@ -96,7 +96,8 @@
 #   SPRINTWALK  optional, in place of WALK: tools/sprint, whose walk (walk_test.go TestTraceWalk) runs under GO, offline;
 #               it is run first and writes SprintHookTraceData.tla into WORK, with SEED and STEPS, and FAULTY autohook
 #               for the helper before 2026-12-01, which hooked the AI in on its own, or norehook for the server
-#               before 2026-12-01, which lost the AI's own hook with every new bus hook
+#               before 2026-12-01, which lost the AI's own hook with every new bus hook, or once for the rehook before
+#               2027-01-02, which lost it to another row's write
 #   CONFIGWALK  optional, in place of WALK: the config helper's module (tools/config), whose store walk (journalWalk,
 #               local_walk_test.go: TestJournalWalk) runs under GO as a test, offline, with the local toolchain; it is
 #               run first and writes ConfigJournalTraceData.tla into WORK, with SEED and STEPS
@@ -361,8 +362,8 @@ elseif(DEFINED SPRINTWALK AND NOT "${SPRINTWALK}" STREQUAL "")
         message(FATAL_ERROR "No go on PATH or in ~/sdk/bin when this build was configured. nexus_sprint's trace checks "
             "run its walk (tools/sprint walk_test.go) with Go 1.23 or newer: install it, configure again.")
     endif()
-    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY MATCHES "^(autohook|norehook)$")
-        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook or norehook")
+    if(DEFINED FAULTY AND NOT FAULTY STREQUAL "" AND NOT FAULTY MATCHES "^(autohook|norehook|once)$")
+        message(FATAL_ERROR "tlc.cmake: FAULTY is ${FAULTY}, not autohook, norehook or once")
     endif()
     # The module has no dependency: nothing is fetched, and the local Go builds it, with the user's own build cache.
     execute_process(

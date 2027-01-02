@@ -7,8 +7,8 @@ package main
 // record of SprintHookTraceData.tla, which SprintHookTrace.tla checks is a behaviour of the model
 // (tests/model/CMakeLists.txt, tlc_sprint_hook_trace_*). Run alone, the test walks five seeds and checks
 // OnlyTheAIHooks and HookSurvivesRestart on its own; with NEXUS_SPRINT_HOOK_TRACE set it writes that file instead
-// (NEXUS_TRACE_SEED, NEXUS_TRACE_STEPS, and NEXUS_TRACE_FAULTY=autohook for the helper before 2026-12-01, or norehook
-// for the server before 2026-12-01, each of which TLC must reject).
+// (NEXUS_TRACE_SEED, NEXUS_TRACE_STEPS, and NEXUS_TRACE_FAULTY=autohook for the helper before 2026-12-01, norehook
+// for the server before 2026-12-01, or once for the rehook before 2027-01-02, each of which TLC must reject).
 
 import (
 	"context"
@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const walkAI = "rowan"
@@ -34,6 +35,7 @@ type sprintRow struct {
 	bus, session int
 	role         string // "none" when unhooked
 	claiming     bool
+	losing       int // how many of the next hooks lose to another row's write
 }
 
 func (s *sprintRow) hooked() bool { return s.role != "none" && s.session == s.bus }
@@ -103,6 +105,10 @@ func (s *sprintRow) run(_ context.Context, argv, _ []string, _ string, _ []byte)
 		if s.role == r && s.hooked() {
 			return refuse("already hooked in on the bus hook you have now")
 		}
+		if s.losing > 0 {
+			s.losing--
+			return refuse("the store changed since seq 7: seq 8 wrote row stella's hook: nova-sprint hook --as " + walkAI + " --role " + r + " again")
+		}
 		s.role, s.session = r, s.bus
 		return result{Output: []byte("HOOKED " + walkAI + " role=" + r + "\n")}, nil
 	case "unhook":
@@ -138,7 +144,8 @@ func oldHelper(ctx context.Context, s *sprintRow, l launcher, verb, need string,
 }
 
 // walk is steps steps from seed; faulty "autohook" runs the helper before 2026-12-01, and "norehook" the server before
-// 2026-12-01, which ran no rehook when its new bus hook claimed the name.
+// 2026-12-01, which ran no rehook when its new bus hook claimed the name; "once" the rehook before 2027-01-02, which ran
+// the hook once, however it was refused.
 func walk(t *testing.T, seed int64, steps int, faulty string) []walkStep {
 	t.Helper()
 	rng := rand.New(rand.NewSource(seed))
@@ -162,9 +169,23 @@ func walk(t *testing.T, seed int64, steps int, faulty string) []walkStep {
 			// The new bus hook claims the name (HOOK OK), and the server runs the rehook as it does (server/bus_sprint.h).
 			step.op = "rehook"
 			if faulty != "norehook" {
-				if _, err := rehook(context.Background(), walkAI, l, s.run); err != nil {
+				// Other rows' writes come first up to all but the last try; the AI may unhook between two tries.
+				s.losing = rng.Intn(kRehookTries)
+				pause := func(context.Context, time.Duration) error {
+					trace = append(trace, walkStep{bus: s.bus, session: s.session, role: s.role, op: "lost", asked: "none", out: "refused", claiming: true})
+					if faulty == "once" {
+						return context.DeadlineExceeded
+					}
+					if rng.Intn(8) == 0 {
+						out := outOf(t, s, l, `{"action":"unhook"}`)
+						trace = append(trace, walkStep{bus: s.bus, session: s.session, role: s.role, op: "unhook", asked: "none", out: out, claiming: true})
+					}
+					return nil
+				}
+				if _, err := rehook(context.Background(), walkAI, l, s.run, pause); err != nil {
 					t.Fatalf("rehook: %v", err)
 				}
+				s.losing = 0
 			}
 			s.claiming = false
 		case k < 6:
@@ -262,8 +283,8 @@ func TestTraceWalk(t *testing.T) {
 		seed, err1 := strconv.ParseInt(os.Getenv("NEXUS_TRACE_SEED"), 10, 64)
 		steps, err2 := strconv.Atoi(os.Getenv("NEXUS_TRACE_STEPS"))
 		faulty := os.Getenv("NEXUS_TRACE_FAULTY")
-		if err1 != nil || err2 != nil || !slices.Contains([]string{"", "autohook", "norehook"}, faulty) {
-			t.Fatalf("NEXUS_TRACE_SEED and NEXUS_TRACE_STEPS are numbers, NEXUS_TRACE_FAULTY empty, autohook or norehook")
+		if err1 != nil || err2 != nil || !slices.Contains([]string{"", "autohook", "norehook", "once"}, faulty) {
+			t.Fatalf("NEXUS_TRACE_SEED and NEXUS_TRACE_STEPS are numbers, NEXUS_TRACE_FAULTY empty, autohook, norehook or once")
 		}
 		if err := os.WriteFile(out, []byte(traceData(walk(t, seed, steps, faulty))), 0o644); err != nil {
 			t.Fatal(err)
@@ -288,6 +309,13 @@ func TestTraceWalk(t *testing.T) {
 		}
 		if i := lostHook(walk(t, seed, 400, "norehook")); i < 0 {
 			t.Fatalf("seed %d: the old server's walk never lost the AI's hook", seed)
+		}
+		// The rehook before 2027-01-02 loses it to another row's write.
+		if !slices.ContainsFunc(trace, func(s walkStep) bool { return s.op == "lost" }) {
+			t.Fatalf("seed %d: no rehook of the walk lost to another row's write", seed)
+		}
+		if i := lostHook(walk(t, seed, 400, "once")); i < 0 {
+			t.Fatalf("seed %d: the walk of the rehook that ran once never lost the AI's hook", seed)
 		}
 	}
 }

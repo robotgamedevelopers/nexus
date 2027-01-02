@@ -16,6 +16,12 @@ package main
 // functional_test.go TestFunctionalRehookKeepsEachAIsOwnHook shows on a real store; a take-over that moved the seat
 // clears the session) and is left alone, as is a row never hooked: Nexus never picks a role or takes a seat for an AI; it
 // only keeps the one the AI took.
+//
+// A coordinator's hook is fenced: nova-sprint refuses it, having written nothing, when another row was written since it
+// read the store ("the store changed since seq"). A server's swap starts every AI's bus hook at once, so their rehooks
+// run together and the coordinator's lost to a worker's at most deploys, leaving the coordinator unhooked until hooked
+// in by hand (Studio, 2026-12-21 to 2027-01-01, a dozen times). So a hook refused for that alone is run again, from the
+// row as it then stands: an AI that unhooked meanwhile is left alone.
 
 import (
 	"context"
@@ -29,6 +35,30 @@ import (
 // originsReadable). The server's own wait is longer (server/bus_sprint.h kRehookSeconds).
 const kRehookDeadline = 90 * time.Second
 
+// kRehookTries is the most times the hook is run when other rows' writes keep coming first. A swap's other rehooks are
+// one a worker, each written once.
+const kRehookTries = 8
+
+// kRehookPause is the wait before the second try; each later one waits that much longer than the last.
+const kRehookPause = 250 * time.Millisecond
+
+// storeMoved is nova-sprint's refusal of a hook planned on a store another write has changed since (store/apply.go).
+const storeMoved = "SPRINT REFUSED hook: the store changed since seq "
+
+// pauser waits d, or returns an error when there is no time left to; the seam the unit tests replace.
+type pauser func(ctx context.Context, d time.Duration) error
+
+func sleepFor(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // shownRow is the part of `nova-sprint show <row>` the rehook reads (store.Row: role and session, "" when not hooked).
 type shownRow struct {
 	Name    string `json:"name"`
@@ -38,38 +68,65 @@ type shownRow struct {
 
 // rehook hooks ai in again in the role its row holds, when the AI's own hook is still on its row but was made on an
 // earlier bus hook. Its output is one line saying what it did and why; a non-zero code is nova-sprint's refusal of the
-// hook (one already current is refused as such, and changes nothing).
-func rehook(ctx context.Context, ai string, l launcher, run runner) (result, error) {
+// hook (one already current is refused as such, and changes nothing). A hook that lost to another row's write is tried
+// again, row and all, up to kRehookTries times while pause allows it.
+func rehook(ctx context.Context, ai string, l launcher, run runner, pause pauser) (result, error) {
+	for try := 1; ; try++ {
+		r, moved, err := rehookOnce(ctx, ai, l, run)
+		if err != nil || !moved {
+			return r, err
+		}
+		if try == kRehookTries || pause(ctx, time.Duration(try)*kRehookPause) != nil {
+			// Before the refusal, which the server's log may cut short.
+			r.Output = []byte(strings.Replace(string(r.Output), ": ", fmt.Sprintf(" (tries: %d): ", try), 1))
+			return r, nil
+		}
+	}
+}
+
+// rehookOnce reads the row and runs its hook once; moved is true when the hook was refused only because another write
+// came first.
+func rehookOnce(ctx context.Context, ai string, l launcher, run runner) (r result, moved bool, err error) {
 	if !aiName.MatchString(ai) {
-		return result{}, fmt.Errorf("%q is not a nova-bus name", ai)
+		return result{}, false, fmt.Errorf("%q is not a nova-bus name", ai)
 	}
 	env := actingEnv(l, ai)
 	shown, err := run(ctx, l.argv(ai, "show", []string{ai}), env, l.Dir, nil)
 	if err != nil {
-		return result{}, err
+		return result{}, false, err
 	}
 	if shown.Code != 0 {
-		return result{Output: []byte("REHOOK NONE " + ai + ": its sprint row does not read (" + firstLine(shown.Output) + ")\n")}, nil
+		return result{Output: []byte("REHOOK NONE " + ai + ": its sprint row does not read (" + firstLine(shown.Output) + ")\n")}, false, nil
 	}
 	_, object, _ := body(shown.Output)
 	var row shownRow
 	if object == nil || json.Unmarshal(object, &row) != nil || row.Name != ai {
-		return result{Output: []byte("REHOOK NONE " + ai + ": show printed no row of " + ai + "\n")}, nil
+		return result{Output: []byte("REHOOK NONE " + ai + ": show printed no row of " + ai + "\n")}, false, nil
 	}
 	if row.Role != "worker" && row.Role != "coordinator" {
-		return result{Output: []byte("REHOOK NONE " + ai + ": not hooked in to the sprint\n")}, nil
+		return result{Output: []byte("REHOOK NONE " + ai + ": not hooked in to the sprint\n")}, false, nil
 	}
 	if row.Session == "" {
-		return result{Output: []byte("REHOOK NONE " + ai + ": unhooked (role " + row.Role + " kept, no session)\n")}, nil
+		return result{Output: []byte("REHOOK NONE " + ai + ": unhooked (role " + row.Role + " kept, no session)\n")}, false, nil
 	}
 	hooked, err := run(ctx, l.argv(ai, "hook", []string{"--role", row.Role}), env, l.Dir, nil)
 	if err != nil {
-		return result{}, err
+		return result{}, false, err
 	}
 	if hooked.Code != 0 {
-		return result{Output: []byte("REHOOK REFUSED " + ai + " role=" + row.Role + ": " + firstLine(hooked.Output) + "\n"), Code: hooked.Code}, nil
+		return result{Output: []byte("REHOOK REFUSED " + ai + " role=" + row.Role + ": " + firstLine(hooked.Output) + "\n"), Code: hooked.Code}, lostRace(hooked.Output), nil
 	}
-	return result{Output: []byte("REHOOKED " + ai + " role=" + row.Role + " (its own hook, on the bus hook started again)\n")}, nil
+	return result{Output: []byte("REHOOKED " + ai + " role=" + row.Role + " (its own hook, on the bus hook started again)\n")}, false, nil
+}
+
+// lostRace says whether a refused hook's output is storeMoved.
+func lostRace(out []byte) bool {
+	for _, l := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), storeMoved) {
+			return true
+		}
+	}
+	return false
 }
 
 // actingEnv is the launcher's environment with ai as the acting name, its bus hook kept by the Nexus server.

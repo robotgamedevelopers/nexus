@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // shownRowOut is nova-sprint show <row> as it prints a row: an UNSEEN line for a coordinator, the row as JSON, the
@@ -16,7 +17,66 @@ func shownRowOut(name, role, session string) result {
 
 func rehookWith(t *testing.T, f *fake, ai string) (result, error) {
 	t.Helper()
-	return rehook(context.Background(), ai, testLauncher(t), f.run)
+	r, err, _ := rehookPausing(t, f, ai, nil)
+	return r, err
+}
+
+// rehookPausing is the rehook with its pauses recorded, none of them waited; refusePause ends them as a deadline would.
+func rehookPausing(t *testing.T, f *fake, ai string, refusePause error) (result, error, []time.Duration) {
+	t.Helper()
+	var pauses []time.Duration
+	r, err := rehook(context.Background(), ai, testLauncher(t), f.run, func(_ context.Context, d time.Duration) error {
+		pauses = append(pauses, d)
+		return refusePause
+	})
+	return r, err, pauses
+}
+
+// lostTo is nova-sprint's refusal of emma's hook when another row was written first, as the Studio's log has it.
+func lostTo(row string) result {
+	return result{Output: []byte("SPRINT REFUSED hook: the store changed since seq 712995: seq 712996 wrote row " + row +
+		"'s hook: nova-sprint hook --as emma --role coordinator again\n"), Code: 1}
+}
+
+// Emma, 2027-01-01: after a swap every AI's rehook ran at once, a worker's was written first, and hers was refused and
+// never run again.
+func TestRehookRunsAgainWhenAnotherRowWasWrittenFirst(t *testing.T) {
+	row := shownRowOut("emma", "coordinator", "bus-old")
+	f := &fake{answers: []result{row, lostTo("johnny"), row, lostTo("stella"), row, {Output: []byte("HOOKED emma role=coordinator\n")}}}
+	r, err, pauses := rehookPausing(t, f, "emma", nil)
+	if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "REHOOKED emma role=coordinator") {
+		t.Fatalf("rehook: %q %d %v", r.Output, r.Code, err)
+	}
+	if len(f.calls) != 6 || !slices.Equal(pauses, []time.Duration{kRehookPause, 2 * kRehookPause}) {
+		t.Fatalf("%d calls, pauses %v", len(f.calls), pauses)
+	}
+}
+
+// An AI that unhooked between two tries stays unhooked.
+func TestRehookRunsNoSecondHookForAnAIThatUnhookedMeanwhile(t *testing.T) {
+	f := &fake{answers: []result{shownRowOut("emma", "coordinator", "bus-old"), lostTo("johnny"), shownRowOut("emma", "", "")}}
+	r, err := rehookWith(t, f, "emma")
+	if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "REHOOK NONE emma") || len(f.calls) != 3 {
+		t.Fatalf("rehook: %q %d %v, %d calls", r.Output, r.Code, err, len(f.calls))
+	}
+}
+
+// A store that never stands still, or a deadline, ends the tries, and the refusal is said with how many there were.
+func TestRehookGivesUpSayingHowOftenItTried(t *testing.T) {
+	var answers []result
+	for range kRehookTries {
+		answers = append(answers, shownRowOut("emma", "coordinator", "bus-old"), lostTo("johnny"))
+	}
+	f := &fake{answers: answers}
+	r, err, pauses := rehookPausing(t, f, "emma", nil)
+	if err != nil || r.Code != 1 || !strings.HasPrefix(string(r.Output), "REHOOK REFUSED emma role=coordinator (tries: 8): SPRINT REFUSED hook: the store changed") || len(f.calls) != 2*kRehookTries || len(pauses) != kRehookTries-1 {
+		t.Fatalf("rehook: %q %d %v, %d calls, %d pauses", r.Output, r.Code, err, len(f.calls), len(pauses))
+	}
+	f = &fake{answers: answers[:2]}
+	r, err, _ = rehookPausing(t, f, "emma", context.DeadlineExceeded)
+	if err != nil || r.Code != 1 || !strings.HasPrefix(string(r.Output), "REHOOK REFUSED emma role=coordinator (tries: 1): ") || len(f.calls) != 2 {
+		t.Fatalf("rehook at its deadline: %q %d %v, %d calls", r.Output, r.Code, err, len(f.calls))
+	}
 }
 
 // Emma, 2026-12-01: the 0.2.17 install restarted the server, her bus hook's session changed, and next said she was
@@ -92,7 +152,7 @@ func TestRehookSaysARefusedHook(t *testing.T) {
 	f := &fake{answers: []result{shownRowOut("emma", "coordinator", "bus-old"),
 		{Output: []byte("SPRINT REFUSED hook: the sprint has a coordinator, rowan\n"), Code: 1}}}
 	r, err := rehookWith(t, f, "emma")
-	if err != nil || r.Code != 1 || !strings.Contains(string(r.Output), "REHOOK REFUSED emma role=coordinator: SPRINT REFUSED hook: the sprint has a coordinator") {
+	if err != nil || r.Code != 1 || len(f.calls) != 2 || !strings.Contains(string(r.Output), "REHOOK REFUSED emma role=coordinator: SPRINT REFUSED hook: the sprint has a coordinator") {
 		t.Fatalf("rehook: %q %d %v", r.Output, r.Code, err)
 	}
 }

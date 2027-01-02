@@ -24,6 +24,15 @@
    Fault (the reversed witness, witnesses/WSprintHookNoRehook.cfg): "norehook" is the server before 2026-12-01, which
    ran nothing at the claim: the AI's hook was lost with every new bus hook. HookSurvivesRestart must fail.
 
+   Another row's write (tools/sprint/rehook.go storeMoved): nova-sprint refuses a coordinator's hook, writing nothing,
+   when any row was written since it read the store, and a server's swap runs every AI's rehook at once. Such a rehook
+   changes nothing and is run again from the row as it then stands (Lost, the claim still to be answered), so the AI may
+   unhook between two tries. The code stops after kRehookTries, which the model does not: it says what holds until then.
+
+   Fault (the reversed witness, witnesses/WSprintHookOnce.cfg): "once" is the rehook before 2027-01-02, which ran the
+   hook once: the coordinator lost it to a worker's at most swaps (Studio, 2026-12-21 to 2027-01-01).
+   HookSurvivesRestart must fail.
+
    A refused inbox (src/server/bus_listener.h BusClaimGate): an AI whose account refuses every delivery (out of credits,
    signed out) ends its bus hook by design at each delivery, and the server starts it again on the refusal's backoff
    (RefusedExit). That hook claims the name and is gone before a rehook reads the bus, so a rehook then is refused. The
@@ -37,15 +46,16 @@
 EXTENDS Naturals
 
 CONSTANTS MaxRestarts, \* how many times the server starts the AI's bus hook again
-          Fault        \* "none", "autohook", "norehook" or "loop"
+          Fault        \* "none", "autohook", "norehook", "loop" or "once"
 
 Roles == {"worker", "coordinator"}
 None == "none"
 \* The AI's calls: a read, a worker's verb (take: who: worker or coordinator), a coordinator's verb (hold, judge), its
 \* own hook in a role and its own unhook; and the server starting the bus hook again.
 \* ... and the server's rehook when the new bus hook claims the AI's name.
+\* ... a rehook that lost to another row's write, and is run again.
 \* ... a hook's exit at a refused delivery and its start again, the claim held, and a delivery taken.
-Ops == {"read", "act-worker", "act-coordinator", "hook", "unhook", "restart", "rehook", "refused", "hold", "admit"}
+Ops == {"read", "act-worker", "act-coordinator", "hook", "unhook", "restart", "rehook", "refused", "hold", "admit", "lost"}
 Outs == {"ok", "refused"}
 
 VARIABLES bus,     \* the id of the AI's bus hook now
@@ -115,6 +125,16 @@ Rehook ==
           THEN UNCHANGED <<row, held>> /\ Done("rehook", None, "refused")
        ELSE UNCHANGED row /\ held' = TRUE /\ Done("hold", None, "ok")
 
+\* The rehook's hook is refused because another row was written first: nothing changes, and it is run again. With "once"
+\* it is not.
+Lost ==
+    /\ claiming
+    /\ ~refused
+    /\ row.role # None /\ row.session # bus
+    /\ claiming' = (Fault # "once")
+    /\ UNCHANGED <<bus, row, refused, held>>
+    /\ Done("lost", None, "refused")
+
 \* The inbox takes a delivery, on the hook that has claimed the name: no longer refused, and a held claim's rehook runs.
 Admit ==
     /\ refused
@@ -165,6 +185,7 @@ Next ==
     \/ Restart
     \/ RefusedExit
     \/ Rehook
+    \/ Lost
     \/ Admit
     \/ /\ UNCHANGED <<claiming, refused, held>>
        /\ \/ Read

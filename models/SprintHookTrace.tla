@@ -10,7 +10,8 @@
    first must be one step of the spec's Next from the one before; a helper that hooks the AI in on its own changes the
    row on a step that is not the AI's hook, which the spec cannot take (the walk's faulty mode, autohook, does, and TLC
    rejects it); a server that runs no rehook at the claim leaves a hooked row stale on a rehook step, which the spec
-   cannot take either (the faulty mode norehook). The walk's inbox never refuses a delivery (refused and held stay
+   cannot take either (the faulty mode norehook), and so does a rehook that is not run again after losing to another
+   row's write (the faulty mode once). The walk's inbox never refuses a delivery (refused and held stay
    FALSE): the hold at a refused inbox's claim is the server's (src/server/bus_listener.h BusClaimGate), checked by its
    unit tests (bus_sprint_test claimgate) and bus_listener_functional. *)
 EXTENDS Naturals, Sequences, SprintHookTraceData

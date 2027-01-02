@@ -552,7 +552,7 @@ func mainRehook(ai, servicesFile string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), kRehookDeadline)
 	defer cancel()
-	r, err := rehook(ctx, ai, l, execRun)
+	r, err := rehook(ctx, ai, l, execRun, sleepFor)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

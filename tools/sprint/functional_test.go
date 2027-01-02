@@ -365,7 +365,7 @@ func (s *scratch) rehookNow(ai string) result {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), kRehookDeadline)
 	defer cancel()
-	r, err := rehook(ctx, ai, s.l, execRun)
+	r, err := rehook(ctx, ai, s.l, execRun, sleepFor)
 	if err != nil {
 		s.t.Fatalf("rehook %s: %v", ai, err)
 	}
