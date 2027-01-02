@@ -905,3 +905,19 @@ at 02:17 was named in the record of the swap at 02:24; both images refused it an
 | `WSwapAdoptDropEarly` | a dropped entry's driver ended inside adopt: a refusal after it hands back a record with closed descriptors, and the build gone back ends every driver (`drop_early`) | `SwapKeepsAdoptable` |
 | `WSwapAdoptDroppedIdle` | a dropped entry of a session the store still holds is left with no supervisor, its open turn stranded (`dropped_idle`) | `NoStranded` |
 | `WSwapAdoptClosedLive` | a swap point while a closed session's driver is still ending: its process goes into the new image unowned (`closed_live`) | `NoOrphan` |
+
+## HealthLook: the health check's looks at the AIs' directories
+
+`HealthLook.tla` (src/server/ai_health.h Looks): each AI's look at its directory runs off the server's loop and may never
+come back (`Return` has no fairness). Every look asked for is answered all the same (`Answered`), one look at most is out
+for an AI and directory (`OneLook`), one that comes back after it was answered without is told, so its AI is checked
+again (`BackTold`), and only a look that came back says what was found (`FoundTrue`). `HealthLookTrace.tla` checks
+`health_look_walk`'s traces of the real class (seeds 1 to 3), and each planted fault's walk is rejected. What a check's
+answer then does to the AI is `AIReadiness.tla`'s. Not modelled: the room the looks take, the clock's values, and a look
+whose thread could not be started (`ais_unit_health`). The server end to end, its looks held, is `look_held_functional`.
+
+| Witness | The break | Caught by |
+|---|---|---|
+| `WHealthLookPile` | every check starts another look while one is held (`pile`) | `OneLook` |
+| `WHealthLookWait` | a look is waited for past its deadline (`wait`) | `Answered` |
+| `WHealthLookSilent` | a look that comes back late is told to nobody (`silent`) | `BackTold` |

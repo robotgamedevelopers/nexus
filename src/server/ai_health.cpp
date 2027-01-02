@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/stat.h>
@@ -27,6 +28,8 @@
 #include <cstring>
 #include <ctime>
 #include <sstream>
+#include <system_error>
+#include <thread>
 
 #include "driver/protocol.h"
 #include "policy/host.h"
@@ -759,6 +762,115 @@ Verdict judge(const Subject& s, const ProbeResult& r, FileLook& files, const std
 }
 
 // ---- The probes ----
+
+// ---- The looks before a start ----
+
+namespace {
+
+class LookThreads final : public LookHost {
+public:
+    bool run(std::function<void()> work, std::string* why) override {
+        // The server's signals stay its loop's: the thread takes none, so one always wakes the poll.
+        sigset_t all, before;
+        sigfillset(&all);
+        ::pthread_sigmask(SIG_SETMASK, &all, &before);
+        bool started = true;
+        try {
+            std::thread(std::move(work)).detach();
+        } catch (const std::system_error& e) {
+            *why = e.what();
+            started = false;
+        }
+        ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+        return started;
+    }
+};
+
+Verdict lookTimedOut(const Subject& s, const std::string& what) {
+    Verdict v = timedOut(s, "cwd", what);
+    v.fix = line("If a permission dialog is open on this machine's screen, answer it: macOS holds every access to a "
+                 "volume while one waits. The check runs again by itself once the directory answers, and a start that "
+                 "fails says so in its session.");
+    return v;
+}
+
+} // namespace
+
+LookHost& lookThreads() {
+    static LookThreads threads;
+    return threads;
+}
+
+void Looks::start(const Ticket& ticket, const Subject& subject, Look look, Millis now) {
+    if (fault != Fault::Pile) {
+        for (Out& o : out_) {
+            if (o.ticket.ai != ticket.ai || o.subject.cwd != subject.cwd) continue;
+            // Still held, or its AI was taken out and put back while it ran: what it finds is not this check's.
+            o.stuck = true;
+            early_.push_back(Done{ticket, subject, lookTimedOut(subject, "a look at " + subject.name + "'s directory " +
+                                                                subject.cwd + " is still waiting for it to open"), true});
+            return;
+        }
+    }
+    auto slot = std::make_shared<Slot>();
+    std::string why;
+    if (!host_.run([slot, look = std::move(look)] {
+            slot->verdict = look();
+            slot->done.store(true, std::memory_order_release);
+        }, &why)) {
+        early_.push_back(Done{ticket, subject, timedOut(subject, "cwd", "no thread could be started for it: " + why),
+                              true});
+        return;
+    }
+    out_.push_back(Out{ticket, subject, std::move(slot), now + deadline_, false});
+}
+
+std::size_t Looks::waiting() const {
+    return early_.size() + static_cast<std::size_t>(std::count_if(out_.begin(), out_.end(),
+                                                                  [](const Out& o) { return !o.stuck; }));
+}
+
+Looks::At Looks::at(const std::string& ai, const std::string& dir) const {
+    for (const Out& o : out_)
+        if (o.ticket.ai == ai && o.subject.cwd == dir) return o.stuck ? At::Stuck : At::Waiting;
+    return At::None;
+}
+
+int Looks::waitMs(Millis now) const {
+    if (!early_.empty()) return 0;
+    int wait = -1;
+    for (const Out& o : out_) {
+        // A look that ended is collected within 20 ms, and one held, four times a second.
+        const int ms = o.stuck ? 250 : o.deadline > now ? static_cast<int>(std::min<Millis>(o.deadline - now, 20)) : 0;
+        wait = wait < 0 ? ms : std::min(wait, ms);
+    }
+    return wait;
+}
+
+Looks::Served Looks::serve(Millis now) {
+    Served served;
+    served.done = std::move(early_);
+    early_.clear();
+    for (auto it = out_.begin(); it != out_.end();) {
+        Out& o = *it;
+        if (o.slot->done.load(std::memory_order_acquire)) {
+            if (!o.stuck) {
+                served.done.push_back(Done{o.ticket, o.subject, std::move(o.slot->verdict), false});
+            } else if (fault != Fault::Silent) {
+                served.back.push_back(o.ticket.ai);
+            }
+            it = out_.erase(it);
+            continue;
+        }
+        if (!o.stuck && now >= o.deadline && fault != Fault::Wait) {
+            o.stuck = true;
+            served.done.push_back(Done{o.ticket, o.subject, lookTimedOut(o.subject, o.subject.name + "'s directory " +
+                o.subject.cwd + " did not open within " + std::to_string(deadline_ / 1000) + " s"), true});
+        }
+        ++it;
+    }
+    return served;
+}
 
 Probes::~Probes() {
     for (Running& p : running_) {

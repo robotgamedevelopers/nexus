@@ -13,6 +13,8 @@
 //   NEXUS_TEST_HOUSE_HOLD_MS a housekeeping run's hold before it looks at anything (server/housekeeping_posix.h
 //                            runMain), so a run is going while a test stops its server or its parent:
 //                            tests/server/house_run_bound.cpp.
+//   NEXUS_TEST_LOOK_HOLD     a file: while it exists, each health check's look at an AI's directory is held, as macOS
+//                            holds one while a privacy dialog waits: tests/server/look_held_functional.py.
 //   NEXUS_DRAIN_MS           a draining server's deadline (server/drain.h kDrainMs, 10 minutes): tests/link/link_e2e.cpp's
 //                            install runs (and the fake build of tests/server/handover_functional.cpp, its own).
 
@@ -21,6 +23,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "store/fs.h"
 
@@ -41,5 +44,9 @@ std::optional<std::uint64_t> drainMs();
 // A housekeeping run's hold in milliseconds before it looks at anything: 0 in the shipped program; in the test build,
 // NEXUS_TEST_HOUSE_HOLD_MS when set.
 std::uint64_t houseHoldMs();
+
+// The file that holds the health check's looks while it exists: empty in the shipped program; in the test build,
+// NEXUS_TEST_LOOK_HOLD.
+std::string lookHold();
 
 } // namespace nexus::server::seams

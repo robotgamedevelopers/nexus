@@ -616,6 +616,7 @@ private:
     // time for what the server cannot see change (a privacy grant), and carried to the windows.
     ReadinessBook book_;
     std::unique_ptr<health::Probes> probes_;
+    health::Looks looks_{health::lookThreads()};           // each check's look at the files, off this loop
     std::map<std::string, std::string> healthPrints_;      // by AI: the inputs its last check looked at
     std::map<std::string, health::Subject> probing_;       // by AI: the subject of the check running
     std::map<std::string, std::string> healthHarness_;     // by AI: its harness at the last scan
@@ -1938,19 +1939,22 @@ void Server::healthScan(Millis now) {
         prints[s.name] = print;
     }
     healthPrints_ = std::move(prints);
-    const std::size_t room = limits_.current().probesAtOnce > probes_->running() ? limits_.current().probesAtOnce - probes_->running() : 0;
+    const std::size_t busy = probes_->running() + looks_.waiting();
+    const std::size_t room = limits_.current().probesAtOnce > busy ? limits_.current().probesAtOnce - busy : 0;
     // The person prompted an AI shown not ready: it is checked again, as far as the provider (ReadinessBook::prompted).
     for (const std::string& ai : hub_->takePrompted()) book_.prompted(ai);
     book_.tick(now);
     for (const Ticket& t : book_.due(room)) {
         const auto s = std::find_if(subjects.begin(), subjects.end(), [&](const auto& x) { return x.name == t.ai; });
         if (s == subjects.end()) continue;
-        if (auto verdict = health::before(*s, health::realFiles(), paths_.home, paths_.drivers, paths_.self)) {
-            healthFinish(t, *verdict, now);
-            continue;
-        }
-        probing_[t.ai] = *s;
-        probes_->start(t, health::probeArgv(*s, t.deep), now);
+        // Off this loop: the look opens the AI's directory, which macOS can hold for as long as a privacy dialog of any
+        // program waits for its answer (ai_health.h kLookMs). healthServe takes what it found.
+        looks_.start(t, *s, [s = *s, home = paths_.home, drivers = paths_.drivers, self = paths_.self,
+                             hold = seams::lookHold()] {
+            while (!hold.empty() && ::access(hold.c_str(), F_OK) == 0)      // the test build alone (test_seams.h)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            return health::before(s, health::realFiles(), home, drivers, self);
+        }, now);
     }
 }
 
@@ -2175,6 +2179,22 @@ bool Server::healthServe(Millis now) {
         const Verdict v = health::judge(s->second, d.result, health::realFiles(), paths_.home, paths_.self);
         probing_.erase(s);
         healthFinish(d.ticket, v, now);
+    }
+    health::Looks::Served looked = looks_.serve(now);
+    for (health::Looks::Done& d : looked.done) {
+        const ReadinessBook::Entry* e = book_.find(d.ticket.ai);
+        // Its AI changed while it looked: the verdict is dropped (ReadinessBook::finish), so no driver is started for it.
+        if (d.verdict || e == nullptr || e->generation != d.ticket.generation) {
+            healthFinish(d.ticket, d.verdict.value_or(Verdict{}), now);
+            continue;
+        }
+        probing_[d.ticket.ai] = d.subject;
+        probes_->start(d.ticket, health::probeArgv(d.subject, d.ticket.deep), now);
+    }
+    // A directory that was held opened: its AI is checked again now, not at the next recheck.
+    for (const std::string& ai : looked.back) {
+        book_.recheckNow(ai);
+        nextHealthScan_ = 0;
     }
     // Rechecks whose time has come, and checks that waited for room, start at the next scan (each kResolveMs).
     if (hub_->accounts() != nullptr && now >= nextHealthScan_) healthScan(now);
@@ -3063,6 +3083,8 @@ PassOrder::Outcome Server::wait(std::string* why) {
         for (const pollfd& p : probes_->fds()) pass_.fds.push_back(p);
         const int probeWait = probes_->waitMs(nowMs());
         if (probeWait >= 0) waitMs = std::min(waitMs, probeWait);
+        const int lookWait = looks_.waitMs(nowMs());
+        if (lookWait >= 0) waitMs = std::min(waitMs, lookWait);
         const Millis scanAt = nextHealthScan_;
         const Millis at = nowMs();
         waitMs = std::min(waitMs, scanAt > at ? static_cast<int>(std::min<Millis>(scanAt - at, kMaxWaitMs)) : 0);
@@ -4646,7 +4668,7 @@ int checkAIs(const Paths& p, const std::vector<std::string>& args, const std::st
         if (askLines(p, "check-ais recheck", &reply, &why) && reply == "OK\n") {
             asked = true;
             const auto deadline = std::chrono::steady_clock::now() +
-                std::chrono::milliseconds(commandLimits(p).probeMs + 2 * kResolveMs + 5000);
+                std::chrono::milliseconds(health::kLookMs + commandLimits(p).probeMs + 2 * kResolveMs + 5000);
             bool settled = false;
             while (std::chrono::steady_clock::now() < deadline) {
                 if (!askLines(p, "check-ais", &reply, &why) || !health::parseRows(reply, &rows, &settled)) {

@@ -194,10 +194,14 @@ if(NEXUS_SERVER_PARTS)
     add_executable(readiness_walk readiness_walk.cpp)
     target_link_libraries(readiness_walk PRIVATE nexus_ai_health)
     target_compile_options(readiness_walk PRIVATE ${warnings})
+    # The health check's looks off the server's loop (src/server/ai_health.h Looks), for HealthLookTrace.tla.
+    add_executable(health_look_walk health_look_walk.cpp)
+    target_link_libraries(health_look_walk PRIVATE nexus_ai_health)
+    target_compile_options(health_look_walk PRIVATE ${warnings})
 
     add_dependencies(model_checks trace_walk glide_walk overlay_walk lock_walk ios_lock_walk strip_walk watch_walk
         account_menu_walk session_menu_walk)
-    add_dependencies(model_checks reply_images_walk find_walk readiness_walk touch_pan_walk)
+    add_dependencies(model_checks reply_images_walk find_walk readiness_walk health_look_walk touch_pan_walk)
 
     # The prompt's pending attachments (src/attachments.h), for PromptAttachmentsTrace.tla.
     # When the window tries an installed client module (src/client_reload_attempts.h), for ReloadRetryTrace.tla.
@@ -1658,6 +1662,21 @@ tlc_test(tlc_ai_readiness_trace_faulty_stale AIReadinessTrace AIReadinessTrace.c
          READYWALK SEED 1 STEPS 1500 FAULTY stale)
 tlc_test(tlc_ai_readiness_trace_faulty_timed AIReadinessTrace AIReadinessTrace.cfg invariant PROPERTY Matches
          READYWALK SEED 1 STEPS 1500 FAULTY timed)
+# The health check's looks off the server's loop (src/server/ai_health.h Looks, models/HealthLook.tla): the spec on two
+# AIs whose looks may never come back, its reversed witnesses (a look waited for past its deadline, another started
+# where one is held, one that comes back told to nobody), the code's walks, and the broken code's walks rejected.
+tlc_test(tlc_health_look_spec HealthLook HealthLook.cfg pass NODEADLOCK)
+tlc_test(tlc_health_look_witness_pile HealthLook witnesses/WHealthLookPile.cfg invariant PROPERTY OneLook NODEADLOCK)
+tlc_test(tlc_health_look_witness_wait HealthLook witnesses/WHealthLookWait.cfg liveness NODEADLOCK)
+tlc_test(tlc_health_look_witness_silent HealthLook witnesses/WHealthLookSilent.cfg action PROPERTY BackTold NODEADLOCK)
+foreach(seed 1 2 3)
+    tlc_test(tlc_health_look_trace_${seed} HealthLookTrace HealthLookTrace.cfg pass NODEADLOCK
+             SIMPLEWALK health_look_walk DATA HealthLookTraceData SEED ${seed} STEPS 1500)
+endforeach()
+foreach(fault pile wait silent)
+    tlc_test(tlc_health_look_trace_faulty_${fault} HealthLookTrace HealthLookTrace.cfg invariant PROPERTY Matches
+             NODEADLOCK SIMPLEWALK health_look_walk DATA HealthLookTraceData SEED 1 STEPS 1500 FAULTY ${fault})
+endforeach()
 
 # The system hotkey's zoom and fade (src/toggle_motion.h, models/ToggleMotion.tla): the spec, its reversed witnesses
 # (a show seen before nexus's frame, as AppKit's grew the panel in; a hide that ends with the window left on the screen,

@@ -109,6 +109,9 @@ public:
     // The rechecks whose time has come are wanted (models AIReadiness Recheck), and named. What shows stays until the
     // verdict.
     std::vector<std::string> tick(Millis now);
+    // `ai`'s next recheck is due now (its directory, held when its check looked, has opened): a recheck like any other, so
+    // it reaches the provider only where one would (models AIReadiness Recheck).
+    void recheckNow(const std::string& ai);
     // The person prompted `ai`: shown not ready, it is checked again as far as the provider (models AIReadiness
     // Prompt). True when a check is wanted.
     bool prompted(const std::string& ai);

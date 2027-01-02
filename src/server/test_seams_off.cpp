@@ -21,4 +21,8 @@ std::uint64_t houseHoldMs() {
     return 0;
 }
 
+std::string lookHold() {
+    return {};
+}
+
 } // namespace nexus::server::seams
