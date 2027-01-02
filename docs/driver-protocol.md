@@ -80,7 +80,9 @@ the server keeps the AI's bus hook, so each time a hook the server started claim
 a server restart, or a hook that ended and was started again) the server runs `nexus-sprint rehook <ai>
 <services.json>`, which reads the AI's row (`show <ai>`) and, only when the AI hooked and has not unhooked since (a role
 and a session), hooks it in again in that role; a row the AI unhooked or never hooked is left alone, and what it did is
-in the server log (`models/SprintHook.tla`, `HookSurvivesRestart`). When nova-sprint refuses with "hook in first" for
+in the server log. A hook nova-sprint refuses only because another row was written first (a swap starts every AI's bus
+hook at once) is run again from the row as it then stands, at most eight times in all (`models/SprintHook.tla`,
+`HookSurvivesRestart`). When nova-sprint refuses with "hook in first" for
 this AI (it unhooked, or its new bus hook has not yet claimed its name, or the rehook was refused), the refusal is
 returned with the call that fixes it, `nexus_sprint {"action":"hook","args":["--role","<role>"]}` with the role
 nova-sprint has for the row, for the AI to make if it means to act; an unhook stays until the AI's own hook. A coordinator's verb refused that way for a worker's row is refused in words that name no worker's hook (its
