@@ -719,6 +719,120 @@ void probes() {
     CHECK(done.size() == 1 && done[0].result.spawnError == "no such program");
 }
 
+// The looks before a start, off the loop (models/HealthLook.tla), over a host that runs none until told.
+class FakeLooks : public health::LookHost {
+public:
+    std::vector<std::function<void()>> held;
+    bool fail = false;
+    bool run(std::function<void()> work, std::string* why) override {
+        if (fail) {
+            *why = "no threads left";
+            return false;
+        }
+        held.push_back(std::move(work));
+        return true;
+    }
+};
+
+void looks() {
+    FakeLooks host;
+    health::Looks l(host, 1000);
+    health::Subject ada, bo;
+    ada.name = "ada";
+    ada.cwd = "/Volumes/big/ada";
+    bo.name = "bo";
+    bo.cwd = "/home/bo";
+    const auto clear = [](health::Subject&) { return std::optional<Verdict>(); };
+    const auto gone = [](health::Subject&) { return std::optional<Verdict>(Verdict{Readiness::NotReady, "gone", "make it", "cwd"}); };
+    CHECK(l.waitMs(0) == -1);
+    // Starting one runs nothing here, and each is answered with what it found.
+    l.start(Ticket{"ada", 1}, ada, clear, 0);
+    l.start(Ticket{"bo", 2}, bo, gone, 0);
+    CHECK(host.held.size() == 2 && l.waiting() == 2 && l.waitMs(0) == 20 && l.waitMs(995) == 5);
+    CHECK(l.serve(10).done.empty());
+    host.held[1]();
+    auto s = l.serve(20);
+    CHECK(s.done.size() == 1 && s.done[0].ticket.ai == "bo" && s.done[0].verdict && s.done[0].verdict->check == "cwd");
+    CHECK(s.back.empty());
+    // One held past its deadline: answered unknown, never not ready, and its room is free.
+    CHECK(l.serve(999).done.empty());
+    s = l.serve(1000);
+    CHECK(s.done.size() == 1 && s.done[0].timedOut && s.done[0].verdict);
+    CHECK(s.done[0].verdict->state == Readiness::Unknown && has(s.done[0].verdict->reason, "/Volumes/big/ada"));
+    CHECK(has(s.done[0].verdict->fix, "permission dialog"));
+    CHECK(l.waiting() == 0 && l.at("ada", ada.cwd) == health::Looks::At::Stuck);
+    CHECK(l.serve(5000).done.empty());
+    // Asked again while it is held: answered at once, and no second thread.
+    l.start(Ticket{"ada", 1}, ada, clear, 5000);
+    CHECK(host.held.size() == 2 && l.waitMs(5000) == 0);
+    s = l.serve(5000);
+    CHECK(s.done.size() == 1 && s.done[0].timedOut && s.back.empty());
+    // Pointed at another directory, it is looked at there.
+    health::Subject moved = ada;
+    moved.cwd = "/home/ada";
+    l.start(Ticket{"ada", 3}, moved, clear, 5000);
+    CHECK(host.held.size() == 3);
+    host.held[2]();
+    s = l.serve(5001);
+    CHECK(s.done.size() == 1 && !s.done[0].verdict && !s.done[0].timedOut && s.done[0].subject.cwd == "/home/ada");
+    // The held one comes back: its AI is named once, and its old answer given to no check.
+    host.held[0]();
+    s = l.serve(6000);
+    CHECK(s.done.empty() && s.back == std::vector<std::string>{"ada"});
+    CHECK(l.at("ada", ada.cwd) == health::Looks::At::None && l.waitMs(6000) == -1);
+    // What a look finds of its subject comes back with it: the old homes the driver is then given.
+    l.start(Ticket{"ada", 4}, ada, [](health::Subject& s) {
+        s.reads = {"/old/ada"};
+        return std::optional<Verdict>();
+    }, 6000);
+    host.held.back()();
+    s = l.serve(6000);
+    CHECK(s.done.size() == 1 && s.done[0].subject.reads == std::vector<std::string>{"/old/ada"});
+    // No thread to be had: said, not ready of nothing.
+    host.fail = true;
+    l.start(Ticket{"ada", 4}, ada, clear, 6000);
+    s = l.serve(6000);
+    CHECK(s.done.size() == 1 && s.done[0].verdict && s.done[0].verdict->state == Readiness::Unknown);
+    CHECK(has(s.done[0].verdict->reason, "no threads left"));
+}
+
+// The scan on the loop reads no old home; its look does.
+void oldHomesLater() {
+    accounts::Registry registry;
+    accounts::AI ada;
+    ada.name = "ada";
+    ada.oldHomes = {"/"};       // a directory everywhere
+    registry.ais = {ada};
+    health::World w;
+    w.registry = &registry;
+    w.home = "/nonexistent";
+    w.table = parseDriverTable("driver codex /bin/codex\nai ada codex /home/ada\n", w.home);
+    w.looksLater = true;
+    health::Subject s = health::subjects(w).at(0);
+    CHECK(s.reads.empty() && s.oldHomes == ada.oldHomes);
+    registry.ais[0].oldHomes.push_back("/gone");
+    CHECK(health::fingerprint(s) != health::fingerprint(health::subjects(w).at(0)));
+    health::readOldHomes(s, w.home, registry);
+    CHECK(s.reads == std::vector<std::string>{"/"});
+}
+
+// A directory that was held opened: its AI, unknown, is rechecked now and not in fifteen minutes, as far as any recheck.
+void recheckNow() {
+    ReadinessBook book;
+    book.track({"ada"});
+    Ticket t = book.due(1).at(0);
+    CHECK(t.deep);
+    book.finish(t, Verdict{Readiness::Ready, {}, {}, {}}, 1000);
+    CHECK(book.tick(1000).empty());
+    book.recheckNow("ada");
+    book.recheckNow("nobody");
+    CHECK(book.tick(1000) == std::vector<std::string>{"ada"});
+    t = book.due(1).at(0);
+    CHECK(!t.deep);     // its last check reached the provider: this one does not go back
+    book.finish(t, Verdict{Readiness::Unknown, "slow", {}, "cwd"}, 2000);
+    CHECK(book.tick(2000).empty());
+}
+
 void wire() {
     nexus::sync::codec::SessionsChange change;
     change.aisSent = true;
@@ -798,6 +912,9 @@ int main() {
     privacyAskedFirst();
     judge();
     probes();
+    looks();
+    oldHomesLater();
+    recheckNow();
     wire();
     cursor();
     table();

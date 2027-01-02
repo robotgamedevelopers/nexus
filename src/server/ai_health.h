@@ -28,6 +28,7 @@
 
 #include <sys/types.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -76,6 +77,7 @@ struct Subject {
     bool takesAccount = false;      // its driver line passes --account
     bool limited = true;            // accounts::limitedFor
     std::vector<std::string> keepsOut;
+    std::vector<std::string> oldHomes;  // as ais.json lists them; which can be read now is the look's to find (reads)
     std::vector<std::string> reads;     // its old homes, read only (home.h oldHomesReadable): --read-dir when limited
     std::string accountEmail;       // a Claude account with a configured email: verified (Drivers::resolve)
     // Its account is a verified Claude login and the check's helper was refused (World::verifiedHelperRefused): why.
@@ -110,10 +112,15 @@ struct World {
     // Each account whose harness could not reach its provider on its last turn, with the driver's cause
     // (Drivers::unreachable): an AI on one can't reach its provider (before), never called signed out for it.
     std::map<std::string, std::string> unreachable;
+    // The caller runs each look off its own loop: subjects() then opens no directory of an AI's (readOldHomes is the
+    // look's). False, the old homes are read at once.
+    bool looksLater = false;
 };
 
 // Every AI the registry holds, in its order, as a subject.
 std::vector<Subject> subjects(const World& world);
+// Finds which of the subject's old homes can be read now (reads). Opens its home and looks at each: the look's thread.
+void readOldHomes(Subject& s, const std::string& home, const accounts::Registry& registry);
 // A subject's inputs as one string: a change of it is a change the book is told of (ReadinessBook::changed).
 std::string fingerprint(const Subject& subject);
 
@@ -156,6 +163,80 @@ FileLook& realFiles();
 // responsible for. So the AI is not ready, with the grant to make, and no prompt ever comes up.
 std::optional<Verdict> before(const Subject& subject, FileLook& files, const std::string& home,
                               const std::string& tablePath, const std::string& serverPath);
+
+// The longest the look before a start (before(), above) may take before the server answers without it. The look opens the
+// AI's directory, and an open can wait for as long as a person does: macOS holds every new access to a volume while any
+// program's privacy dialog for that volume is up (Studio, 2027-01-01: a build tool's dialog held the server's open on its
+// own loop, so it answered nothing, and each start was ended at 30 s as not serving, for ten minutes). A judgement, not
+// measured: a look takes milliseconds, and ten seconds is within the supervisor's thirty.
+constexpr Millis kLookMs = 10 * 1000;
+
+// Where the looks run: each off the server's loop.
+class LookHost {
+public:
+    virtual ~LookHost() = default;
+    // Runs `work` once, elsewhere, and returns at once. False with why when it cannot be started.
+    virtual bool run(std::function<void()> work, std::string* why) = 0;
+};
+// A thread per look, never joined: one held in the kernel cannot be ended, and goes with the process.
+LookHost& lookThreads();
+
+// The looks before a start, each for one ticket, off the server's loop (models/HealthLook.tla, bound by
+// tests/model/health_look_walk.cpp). Every look started is answered: with what it found, or at its deadline with "timed
+// out", which says nothing of the AI (timedOut, as a probe's). One past its deadline is left where it is held, and no
+// other is started for that AI and directory meanwhile (OneLook), so a volume held for an hour costs one thread for each;
+// when it does come back its AI is named, to be checked again at once (BackTold).
+class Looks {
+public:
+    // What it finds of the subject itself (readOldHomes) it writes there.
+    using Look = std::function<std::optional<Verdict>(Subject&)>;
+    explicit Looks(LookHost& host, Millis deadline = kLookMs) : host_(host), deadline_(deadline) {}
+    Looks(const Looks&) = delete;
+    Looks& operator=(const Looks&) = delete;
+
+    struct Done {
+        Ticket ticket;
+        Subject subject;
+        std::optional<Verdict> verdict;     // none: nothing stands in the way, and the driver is started to tell
+        bool timedOut = false;
+    };
+    struct Served {
+        std::vector<Done> done;
+        std::vector<std::string> back;      // the AIs whose look came back after it was answered without
+    };
+    enum class At { None, Waiting, Stuck };
+
+    // Test-only broken looks for the reversed witnesses (models/witnesses/WHealthLook*.cfg): a second look started where
+    // one is held; a look waited for past its deadline; one that came back told to nobody.
+    enum class Fault { None, Pile, Wait, Silent };
+    Fault fault = Fault::None;
+
+    // `look` runs on another thread, so it holds copies of all it reads.
+    void start(const Ticket& ticket, const Subject& subject, Look look, Millis now);
+    std::size_t waiting() const;            // started and not answered: these take a check's room, a stuck one does not
+    At at(const std::string& ai, const std::string& dir) const;
+    int waitMs(Millis now) const;           // the longest the loop may sleep; -1: nothing to wait for
+    Served serve(Millis now);
+
+private:
+    // What the thread leaves; held by both, so a look that comes back after the server dropped it writes to no one's.
+    struct Slot {
+        std::atomic<bool> done{false};
+        Subject subject;                    // these two read only once done
+        std::optional<Verdict> verdict;
+    };
+    struct Out {
+        Ticket ticket;
+        Subject subject;
+        std::shared_ptr<Slot> slot;
+        Millis deadline = 0;
+        bool stuck = false;                 // answered without, or its AI was taken out: only its coming back is awaited
+    };
+    LookHost& host_;
+    Millis deadline_;
+    std::vector<Out> out_;
+    std::vector<Done> early_;
+};
 
 // The harnesses whose check can reach their provider (Muse: a real session, docs/driver-protocol.md "session"). Their
 // driver goes that far only when started with --check-provider, which a deep check (Ticket::deep) passes: once per

@@ -405,6 +405,11 @@ if(NEXUS_LINK)
             $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
         set_tests_properties(session_settings_functional PROPERTIES LABELS functional TIMEOUT 90
             NEXUS_NEEDS nexus-server)
+        # The health check's look at an AI's directory held (src/server/ai_health.h Looks): the server serves all the same.
+        add_test(NAME look_held_functional COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/look_held_functional.py $<TARGET_FILE:nexus-server-seams>
+            $<TARGET_FILE:nexus_fake_driver> $<TARGET_FILE:merge_probe> ${NEXUS_SOCKET_TEMP})
+        set_tests_properties(look_held_functional PROPERTIES LABELS functional TIMEOUT 90 NEXUS_NEEDS nexus-server)
         # /usage in an idle session whose Claude login's access token has ended (the server's own
         # helper, no network), and a Codex one's card in the window as its lookup ends.
         foreach(case refused renewed revoked interrupted joined drawn)

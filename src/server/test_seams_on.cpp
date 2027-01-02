@@ -17,6 +17,8 @@ namespace {
 constexpr const char* kHeldWaitVariable = "NEXUS_TEST_HELD_WAIT_MS";
 // Set only by tests/server/house_run_bound.cpp: a housekeeping run holds this long before it looks at anything.
 constexpr const char* kHouseHoldVariable = "NEXUS_TEST_HOUSE_HOLD_MS";
+// Set only by tests/server/look_held_functional.py: the health check's looks are held while this file exists.
+constexpr const char* kLookHoldVariable = "NEXUS_TEST_LOOK_HOLD";
 
 } // namespace
 
@@ -46,6 +48,11 @@ std::optional<std::uint64_t> drainMs() {
 std::uint64_t houseHoldMs() {
     if (const char* hold = std::getenv(kHouseHoldVariable)) return std::strtoull(hold, nullptr, 10);
     return 0;
+}
+
+std::string lookHold() {
+    const char* hold = std::getenv(kLookHoldVariable);
+    return hold != nullptr ? hold : "";
 }
 
 } // namespace nexus::server::seams

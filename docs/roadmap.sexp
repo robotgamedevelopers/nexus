@@ -210,6 +210,22 @@
   (:id "t-fa-child-model-effort" :type :task :title "Children on any of the AI's models at any effort, default medium: Claude, Codex, Grok, Muse; Antigravity waits on agy" :state :todo
    :evidence ("drivers/rpc/nexus_rpc/worker_types.py and child-choice.txt: the shared types and words" "drivers/rpc/test_child_model_effort.py: Grok's worker types by effort and its batch's effort, Muse's types per model and effort, Codex's default, /agents efforts" "drivers/rpc/test_codex_account.py: agents.default_subagent_reasoning_effort=\"medium\"" "drivers/claude/test/unit/driver.test.ts: the startup line and the Agent call's effort on /agents" "docs/accounts.md, A child's model and effort")
    :note "Claude, Codex, Grok and Muse are merged (commit 10631d1bd). Antigravity cannot yet: agy 1.6.0 takes only the tiers inherit, flash_lite, flash and pro, as invoke_subagent's Model and as a sub-agent definition's model field (a definition naming a concrete id such as gemini-helium-medium, gemini-4-neon-high or its label is dropped from the sub-agent list, silently), and a definition's model wins over the call's; Google resolves the tiers, on 2026-12-18 pro to gemini-helium-tiered-xhigh and flash to gemini-4-hydrogen-tiered-high (probe sessions on antigravity-2, the children's transcript.jsonl), so Helium is Model pro at xhigh and no other Helium effort can be chosen. PR 2098 (a worker type per model and effort) was closed for this. Done for Antigravity when agy takes a model id there, or the named model options it carries behind its enable-subagent-dropdown-models flag are on. Grok's honouring of a definition's effort is read from the 1.0.88 binary, not yet probed live; Claude's medium default is an instruction, since Claude Code 2.1.352 has no setting for it.")
+  ; The Studio, 2027-01-01: another program's macOS privacy dialog held the health check's open of an AI's directory on the
+  ; server's loop, and no window could connect for ten minutes.
+  (:id "held-directory" :type :roadmap :title "A directory macOS holds never stops the server"
+   :rows (
+     ("hd-look" "The health check's look at an AI's directory runs off the server's loop, waited for ten seconds")
+     ("hd-start" "A session's start looks at its directory's path, and at the AI's old homes, on the server's loop: move the open of .old-homes-done off the loop, measure on a Mac whether an unanswered dialog holds lstat, realpath and exec, and move those too if so")
+     )
+   :columns (("done" "done"))
+   :cells (
+     ("hd-look" "done" "t-hd-look")
+     ("hd-start" "done" "t-hd-start")
+     ))
+  (:id "t-hd-look" :type :task :title "The health check's look at an AI's directory off the server's loop" :state :done
+   :evidence ("models/HealthLook.tla: ctest -L model tlc_health_look*" "tests/server/ai_health_test.cpp looks: ctest -R ais_unit_health" "tests/server/look_held_functional.py: ctest -R look_held_functional"))
+  (:id "t-hd-start" :type :task :title "A session's start and a directory macOS holds: old homes read off the loop; path looks and exec measured on a Mac, and off it if held" :state :todo
+   :note "Drivers::readsOf opens .old-homes-done in the AI's home at a session's start and when stored sessions are restored: off the loop whatever is measured. To measure, with a dialog up: Drivers::carryOut (workDirRefusal, grantRootsRefusal) and Server::swapNow's exec while a look is held.")
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"
