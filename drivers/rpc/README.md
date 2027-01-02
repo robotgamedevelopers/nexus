@@ -66,10 +66,13 @@ as it is ready, so a long call (a build over `nexus_ssh`) never holds a short on
 | Muse | `muse serve --provider meta` | Opening text part before the first prompt of a conversation the driver began, never again; the original prompt as the display text | MSP `account/read` and `usage/refresh` confirm an active subscription |
 
 Antigravity's ACP session lists the effort levels (its `thought_level` option) of
-the current model only, and they differ by model. Before each prompt the adapter
-selects each offered model in turn, records the levels it reports in the model
-catalog, then selects the turn's model and sets its effort. A model with no
-levels runs at its own, and an effort it lacks is refused before sending.
+the current model only, and they differ by model. When the account's catalog needs
+refreshing, the adapter temporarily selects each offered model to discover its
+levels. Those changes can appear in startup notices. Before sending a prompt
+with a new selection, the adapter checks the final model and requested effort
+in the session's config options. It retries a mismatch once and withholds the
+prompt if the mismatch persists. A model with no levels runs at its own, and
+an effort it lacks is refused before sending.
 
 An rpc turn's start rewrites its harness's model catalog
 (`~/.nexus/server/catalogs/<harness>.json`, read by the model and effort

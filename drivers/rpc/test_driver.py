@@ -1873,6 +1873,24 @@ class Protocol(unittest.TestCase):
                     self.assertEqual(reply[-1]["outcome"], "error")
                     self.assertEqual(reply[-2]["code"], "usage-limit" if turn == 1 else "harness")
 
+    def test_antigravity_checks_selection_before_prompt(self):
+        for fault in ("revert-once", "revert-always", "ignore-effort"):
+            with self.subTest(fault=fault), self.driver(
+                    "antigravity", "--model", "gemini-4-neon", "--effort", "medium") as (p, account):
+                (account / fault).touch()
+                events = self.reply(p, 1)
+                calls = [json.loads(line) for line in (account / "config-calls.jsonl").read_text().splitlines()]
+                prompts = [call for call in calls if "prompt" in call]
+                if fault == "revert-once":
+                    self.assertEqual(prompts, [{"prompt": "gemini-4-neon", "effort": "medium"}])
+                    self.assertEqual(events[-1]["outcome"], "ok", events)
+                else:
+                    self.assertEqual(prompts, [])
+                    self.assertEqual(events[-1]["outcome"], "error", events)
+                    self.assertIn("gemini-4-neon", events[-2]["cause"])
+                    self.assertIn("high", events[-2]["cause"])
+                self.assertEqual(sum("thought_level" in call for call in calls), 2)
+
     def test_antigravity_reports_and_applies_effort_per_model(self):
         def calls(account):
             # None at all for a setting refused on a parked host before anything is sent (driver.PARKS).

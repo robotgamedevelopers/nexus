@@ -143,7 +143,7 @@ def config_options():
     options = [{"id": "model", "category": "model", "currentValue": model,
                 "options": [{"value": name, "name": name} for name in LEVELS]}]
     if LEVELS[model]:
-        options.append({"id": "thought_level", "category": "thought_level", "currentValue": LEVELS[model][0],
+        options.append({"id": "thought_level", "category": "thought_level", "currentValue": effort or LEVELS[model][0],
                         "options": [{"value": level, "name": level} for level in LEVELS[model]]})
     return options
 
@@ -373,6 +373,11 @@ for line in sys.stdin:
         else:
             assert p["configId"] == "thought_level" and p["value"] in LEVELS[model]
             effort = p["value"]
+            if (home / "revert-once").exists() or (home / "revert-always").exists():
+                (home / "revert-once").unlink(missing_ok=True)
+                model, effort = "gemini-4-carbon", "high"
+            elif (home / "ignore-effort").exists():
+                effort = "high"
         result = {"configOptions": config_options()}
     elif m == "subagent/list" and mode == "muse":
         # The driver reads the roster at each host's start (backends.muse_sweep): a test's roster, else none.
