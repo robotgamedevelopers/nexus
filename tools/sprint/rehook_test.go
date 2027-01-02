@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -58,6 +59,23 @@ func TestRehookRunsNoSecondHookForAnAIThatUnhookedMeanwhile(t *testing.T) {
 	r, err := rehookWith(t, f, "emma")
 	if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "REHOOK NONE emma") || len(f.calls) != 3 {
 		t.Fatalf("rehook: %q %d %v, %d calls", r.Output, r.Code, err, len(f.calls))
+	}
+}
+
+// A try that cannot run ends the rehook, and its error says the earlier tries were lost.
+func TestRehookSaysWhatCameBeforeATryThatCouldNotRun(t *testing.T) {
+	f := &fake{answers: []result{shownRowOut("emma", "coordinator", "bus-old"), lostTo("johnny")}}
+	ended := errors.New("nova-sprint did not finish within 80s and was ended")
+	calls := 0
+	run := func(ctx context.Context, argv, env []string, dir string, stdin []byte) (result, error) {
+		if calls++; calls > 2 {
+			return result{}, ended
+		}
+		return f.run(ctx, argv, env, dir, stdin)
+	}
+	_, err := rehook(context.Background(), "emma", testLauncher(t), run, func(context.Context, time.Duration) error { return nil })
+	if !errors.Is(err, ended) || !strings.HasPrefix(err.Error(), "try 2, after another row was written first") {
+		t.Fatalf("err %v", err)
 	}
 }
 

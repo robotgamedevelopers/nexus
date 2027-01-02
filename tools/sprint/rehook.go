@@ -17,10 +17,10 @@ package main
 // clears the session) and is left alone, as is a row never hooked: Nexus never picks a role or takes a seat for an AI; it
 // only keeps the one the AI took.
 //
-// A coordinator's hook is fenced: nova-sprint refuses it, having written nothing, when another row was written since it
+// A coordinator's hook is fenced: nova-sprint refuses it, changing no row, when another row was written since it
 // read the store ("the store changed since seq"). A server's swap starts every AI's bus hook at once, so their rehooks
 // run together and the coordinator's lost to a worker's at most deploys, leaving the coordinator unhooked until hooked
-// in by hand (Studio, 2026-12-21 to 2027-01-01, a dozen times). So a hook refused for that alone is run again, from the
+// in by hand (Studio, 2026-12-12 to 2027-01-01, 42 times). So a hook refused for that alone is run again, from the
 // row as it then stands: an AI that unhooked meanwhile is left alone.
 
 import (
@@ -73,6 +73,9 @@ type shownRow struct {
 func rehook(ctx context.Context, ai string, l launcher, run runner, pause pauser) (result, error) {
 	for try := 1; ; try++ {
 		r, moved, err := rehookOnce(ctx, ai, l, run)
+		if err != nil && try > 1 {
+			return r, fmt.Errorf("try %d, after another row was written first at each one before: %w", try, err)
+		}
 		if err != nil || !moved {
 			return r, err
 		}

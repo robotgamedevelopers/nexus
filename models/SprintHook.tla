@@ -28,9 +28,11 @@
    when any row was written since it read the store, and a server's swap runs every AI's rehook at once. Such a rehook
    changes nothing and is run again from the row as it then stands (Lost, the claim still to be answered), so the AI may
    unhook between two tries. The code stops after kRehookTries, which the model does not: it says what holds until then.
+   Two more things are the code's alone: a held claim's rehook (Admit) is tried again the same way, and a rehook reads
+   the row and hooks in two calls of nova-sprint, which here are one step, so an unhook between the two is not shown.
 
    Fault (the reversed witness, witnesses/WSprintHookOnce.cfg): "once" is the rehook before 2027-01-02, which ran the
-   hook once: the coordinator lost it to a worker's at most swaps (Studio, 2026-12-21 to 2027-01-01).
+   hook once: the coordinator lost it to a worker's at most swaps (Studio, 2026-12-12 to 2027-01-01).
    HookSurvivesRestart must fail.
 
    A refused inbox (src/server/bus_listener.h BusClaimGate): an AI whose account refuses every delivery (out of credits,

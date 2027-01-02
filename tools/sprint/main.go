@@ -449,6 +449,10 @@ func hookFix(verb, role string) string {
 
 // execRun is the real runner: argv with exactly env, in dir, standard output and error in one stream.
 func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) (result, error) {
+	limit := "its time"
+	if until, ok := ctx.Deadline(); ok {
+		limit = time.Until(until).Round(time.Second).String()
+	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env, cmd.Dir = env, dir
 	cmd.Stdin = bytes.NewReader(stdin)
@@ -457,7 +461,7 @@ func execRun(ctx context.Context, argv, env []string, dir string, stdin []byte) 
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		return result{}, fmt.Errorf("nova-sprint did not finish within %s and was ended", kDeadline)
+		return result{}, fmt.Errorf("nova-sprint did not finish within %s and was ended", limit)
 	}
 	rest, line := withoutStarted(out.Bytes())
 	if line != nil {

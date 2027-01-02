@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -349,7 +350,8 @@ func TestFunctionalAnAITakesAndFinishesThroughTheTool(t *testing.T) {
 }
 
 // hookedNow is a take of a card that does not exist, as ai: nova-sprint refuses it either way, and says "hook in
-// first" only when ai's sprint hook is not current, so its words say whether ai is hooked in now.
+// first", or "not hooked in" to one that unhooked, only when ai's sprint hook is not current, so its words say whether ai
+// is hooked in now.
 func (s *scratch) hookedNow(ai string) bool {
 	s.t.Helper()
 	r := s.mcp(ai, map[string]any{"action": "take", "args": []string{"nothing@1"}})
@@ -357,7 +359,7 @@ func (s *scratch) hookedNow(ai string) bool {
 	if r.Code == 0 {
 		s.t.Fatalf("a take of no card as %s succeeded:\n%s", ai, out)
 	}
-	return !strings.Contains(out, "hook in first")
+	return !strings.Contains(out, "hook in first") && !strings.Contains(out, "not hooked in")
 }
 
 // rehookNow is the server's rehook for ai (nexus-sprint rehook, run at its bus hook's HOOK OK), on the scratch sprint.
@@ -430,5 +432,52 @@ func TestFunctionalRehookKeepsEachAIsOwnHook(t *testing.T) {
 	// A second claim on the same bus hook changes nothing: the hook is current, and nova-sprint says so.
 	if r := s.rehookNow("stella"); !strings.HasPrefix(string(r.Output), "REHOOK") || !s.hookedNow("stella") {
 		t.Fatalf("a rehook on a current hook: exit %d\n%s", r.Code, r.Output)
+	}
+}
+
+// A server's swap claims every AI's name at once, so every rehook runs at once, and nova-sprint refuses the
+// coordinator's when a worker's is written first (Studio, 2026-12-12 to 2027-01-01): in each of three swaps every AI is
+// hooked in again, in its own role.
+func TestFunctionalRehookKeepsEveryHookWhenAllRunAtOnce(t *testing.T) {
+	s := &scratch{t: t}
+	s.setUp()
+	workers := []string{"stella", "dave", "erin", "frank"}
+	for _, kv := range s.env {
+		if dsn, ok := strings.CutPrefix(kv, "NOVA_PG_DSN="); ok {
+			for _, w := range workers[1:] {
+				s.sh("psql", dsn, "-v", "ON_ERROR_STOP=1", "-q", "-c", `INSERT INTO config.friends (name, harness, model, width, tiers, enabled) VALUES ('`+w+`', 'claude', 'm-`+w+`', 1, 'flash,frontier,heavy,pro', true)`)
+			}
+		}
+	}
+	roles := map[string]string{"carol": "coordinator"}
+	stops := map[string]func(){"carol": s.busHook("carol")}
+	s.must("hook", "--as", "carol", "--role", "coordinator")
+	s.must("start", "--reason", "scratch", "--as", "carol")
+	s.must("identity", "--name", "scratch", "--email", "scratch@sprint.test", "--reason", "scratch", "--as", "carol")
+	for _, w := range workers {
+		roles[w], stops[w] = "worker", s.busHook(w)
+		if r := s.mcp(w, map[string]any{"action": "hook", "args": []string{"--role", "worker"}}); r.Code != 0 {
+			t.Fatalf("hook %s through the tool: exit %d\n%s", w, r.Code, r.Output)
+		}
+	}
+	for swap := 1; swap <= 3; swap++ {
+		for ai := range roles {
+			stops[ai]()
+			stops[ai] = s.busHook(ai)
+		}
+		var all sync.WaitGroup
+		for ai, role := range roles {
+			all.Add(1)
+			go func() {
+				defer all.Done()
+				ctx, cancel := context.WithTimeout(context.Background(), kRehookDeadline)
+				defer cancel()
+				r, err := rehook(ctx, ai, s.l, execRun, sleepFor)
+				if err != nil || r.Code != 0 || !strings.HasPrefix(string(r.Output), "REHOOKED "+ai+" role="+role) {
+					t.Errorf("swap %d, rehook %s: exit %d, %v\n%s", swap, ai, r.Code, err, r.Output)
+				}
+			}()
+		}
+		all.Wait()
 	}
 }
