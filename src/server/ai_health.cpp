@@ -793,7 +793,8 @@ public:
     }
 };
 
-Verdict lookTimedOut(const Subject& s, const std::string& what) {
+Verdict lookTimedOut(const Subject& s, std::string what) {
+    if (!s.oldHomes.empty()) what += " (or one of its old homes did not)";     // the same look reads them
     Verdict v = timedOut(s, "cwd", what);
     v.fix = line("If a permission dialog is open on this machine's screen, answer it: macOS holds every access to a "
                  "volume while one waits. The check runs again by itself once the directory answers, and a start that "

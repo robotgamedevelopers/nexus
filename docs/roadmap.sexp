@@ -215,7 +215,7 @@
   (:id "held-directory" :type :roadmap :title "A directory macOS holds never stops the server"
    :rows (
      ("hd-look" "The health check's look at an AI's directory runs off the server's loop, waited for ten seconds")
-     ("hd-start" "A session's start looks at its directory's path, and at the AI's old homes, on the server's loop: measure on a Mac whether an unanswered dialog holds lstat, realpath and exec, and move them off the loop if so")
+     ("hd-start" "A session's start looks at its directory's path, and at the AI's old homes, on the server's loop: move the open of .old-homes-done off the loop, measure on a Mac whether an unanswered dialog holds lstat, realpath and exec, and move those too if so")
      )
    :columns (("done" "done"))
    :cells (
@@ -224,8 +224,8 @@
      ))
   (:id "t-hd-look" :type :task :title "The health check's look at an AI's directory off the server's loop" :state :done
    :evidence ("models/HealthLook.tla: ctest -L model tlc_health_look*" "tests/server/ai_health_test.cpp looks: ctest -R ais_unit_health" "tests/server/look_held_functional.py: ctest -R look_held_functional"))
-  (:id "t-hd-start" :type :task :title "A session's start and a directory macOS holds: measured on a Mac, and off the loop if held" :state :todo
-   :note "Drivers::carryOut (workDirRefusal, grantRootsRefusal), Drivers::readsOf, and Server::swapNow's exec while a look is held. A Mac with a dialog up is needed; nothing here is measured yet.")
+  (:id "t-hd-start" :type :task :title "A session's start and a directory macOS holds: old homes read off the loop; path looks and exec measured on a Mac, and off it if held" :state :todo
+   :note "Drivers::readsOf opens .old-homes-done in the AI's home at a session's start and when stored sessions are restored: off the loop whatever is measured. To measure, with a dialog up: Drivers::carryOut (workDirRefusal, grantRootsRefusal) and Server::swapNow's exec while a look is held.")
   ; The owner, 2026-11-30: "I'd like to use use the account ethically, without attempting to circumvent any limits or
   ; try to put any additional load onto anthropic's services." What the provider-load work left (nexus-provider-use review).
   (:id "provider-load" :type :roadmap :title "Provider load nobody asked for: what is left"
